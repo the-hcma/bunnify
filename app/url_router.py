@@ -181,6 +181,15 @@ def _match_target(url: str) -> str:
     parts = urlsplit(url)
     if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
         raise BrowserLaunchError(f"Only http(s) links can be routed (got {url!r})")
+    if "\\" in parts.netloc:
+        # A browser reads a backslash as a slash, so it would visit a different
+        # host than the one urlsplit reports (`https://evil.test\@github.com/`
+        # is evil.test to a browser, github.com here). Matching one host and
+        # opening another could put a link in the wrong profile: refuse it.
+        raise BrowserLaunchError(
+            f"Refusing {url!r}: a backslash in the host part is read differently "
+            "by browsers, so the profile it would pick cannot be trusted"
+        )
     return f"{parts.hostname}{parts.path}".casefold()
 
 

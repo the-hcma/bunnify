@@ -198,6 +198,22 @@ class MatchTests(SimpleTestCase):
         self.assertIsNone(self.match("https://example.com/brk-tech-labs"))
         self.assertIsNone(self.match("https://github.com"))
 
+    def test_a_backslash_in_the_host_part_is_refused(self) -> None:
+        # A browser reads the backslash as a slash and visits outside.test, while
+        # urlsplit reports github.com: matching the GitHub rule would open an
+        # unrelated site in that rule's profile.
+        for url in (
+            "https://outside.test\\@github.com/brk-tech-labs/x",
+            "https://github.com\\evil.test/brk-tech-labs/x",
+        ):
+            with self.subTest(url), self.assertRaises(BrowserLaunchError) as ctx:
+                match_url_rule(self.RULES, url)
+            self.assertIn("backslash", str(ctx.exception))
+
+    def test_a_backslash_in_the_path_still_routes(self) -> None:
+        # The host is unambiguous, so the link keeps its rule.
+        self.assertEqual(self.match("https://github.com/brk-tech-labs/x\\y"), COMMONS)
+
     def test_only_web_links_are_routed(self) -> None:
         for url in ("ftp://github.com/x", "file:///etc/hosts", "github.com/x", ""):
             with self.subTest(url), self.assertRaises(BrowserLaunchError):
