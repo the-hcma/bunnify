@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from unittest import mock
 
 from django.test import SimpleTestCase
 
@@ -14,9 +17,9 @@ SCRIPT = Path(__file__).resolve().parent.parent / "etc" / "bunnify-completion"
 
 def _complete(*words: str) -> list[str]:
     """What Tab offers after ``words`` (the last word is the one being typed)."""
-    quoted = " ".join(f"'{word}'" for word in words)
+    quoted = " ".join(shlex.quote(word) for word in words)
     program = (
-        f"source '{SCRIPT}'; COMP_WORDS=({quoted}); "
+        f"source {shlex.quote(str(SCRIPT))}; COMP_WORDS=({quoted}); "
         "COMP_CWORD=$(( ${#COMP_WORDS[@]} - 1 )); COMPREPLY=(); "
         '_bunnify_completion; printf "%s\\n" "${COMPREPLY[@]}"'
     )
@@ -28,6 +31,18 @@ def _complete(*words: str) -> list[str]:
         timeout=20,
     )
     return done.stdout.split()
+
+
+class CompletionHelperTests(SimpleTestCase):
+    def test_a_path_with_an_apostrophe_still_loads(self) -> None:
+        if sys.platform == "win32" or shutil.which("bash") is None:
+            self.skipTest("needs bash")
+        with tempfile.TemporaryDirectory() as tmp:
+            odd = Path(tmp) / "O'Brien" / "bunnify-completion"
+            odd.parent.mkdir()
+            shutil.copy(SCRIPT, odd)
+            with mock.patch("bookmarks.test_completion_script.SCRIPT", odd):
+                self.assertEqual(_complete("bunnify", "spotty-bunny", "li"), ["links"])
 
 
 class CompletionScriptTests(SimpleTestCase):
