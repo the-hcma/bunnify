@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest.mock import MagicMock, patch
 from click.testing import CliRunner
 from django.test import SimpleTestCase
 
-from app.browser_launch import BrowserLaunchError, LaunchPlan
+from app.browser_launch import BrowserLaunchError, LaunchPlan, launch, plan_launch
 from app.browser_spec import BrowserSpec
 from app.cli import main
 from app.config import ConfigParseError, read_scoped_config_tables
@@ -71,6 +72,11 @@ class _ConfigCase(SimpleTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "config.toml"
+        # apply_default_browser ignores the default off macOS/Windows; pin the
+        # platform so these tests mean the same on a Linux CI runner.
+        platform = patch("app.browser_default.sys.platform", "darwin")
+        platform.start()
+        self.addCleanup(platform.stop)
 
     def write(self, text: str) -> Path:
         self.path.write_text(text, encoding="utf-8")
@@ -243,10 +249,33 @@ class ResolveRouteTests(_ConfigCase):
                 f'default_browser_profile = "{TECH}"\n', "https://example.com/"
             )
 
+    def test_a_complete_rule_does_not_need_a_valid_default(self) -> None:
+        spec = self.resolve(
+            f'default_browser = "edgee"\n{BRK_RULES}',
+            "https://github.com/enterprises/brk-tech",
+        )
+        self.assertEqual(spec, BrowserSpec(app="edge", profile=COMMONS))
+
+    def test_a_browser_only_rule_survives_a_broken_default(self) -> None:
+        spec = self.resolve(
+            'default_browser = "edgee"\n[[url_rules]]\nmatch = "a.test*"\n'
+            'browser = "chrome"\n',
+            "https://a.test/x",
+        )
+        self.assertEqual(spec, BrowserSpec(app="chrome"))
+
+    def test_a_profile_only_rule_needs_a_valid_default_browser(self) -> None:
+        with self.assertRaises(BrowserLaunchError) as ctx:
+            self.resolve(
+                f'default_browser = "edgee"\n{BRK_RULES}',
+                "https://github.com/brk-tech-labs/engage",
+            )
+        self.assertIn("default_browser", str(ctx.exception))
+
     def test_routing_never_asks_the_system_for_its_default_browser(self) -> None:
         # Once bunnify is the system's default browser, asking would answer
-        # "bunnify": every refusal above must come without that lookup, and so
-        # must every success.
+        # "bunnify": resolution, refused or not, must never ask. Planning and
+        # launching are covered by RealPlanningTests.
         asked = MagicMock(side_effect=AssertionError("asked the system"))
         opened = MagicMock(side_effect=AssertionError("opened via the system"))
         with (
@@ -336,6 +365,72 @@ class RunRouteTests(_ConfigCase):
         self.assertEqual(code, 1)
         self.assertIn(COMMONS, self.out[0][0])
         self.assertEqual(self.launched, [])
+
+
+class RealPlanningTests(_ConfigCase):
+    URL = "https://github.com/brk-tech-labs/engage"
+
+    def _home_with_edge_profiles(self) -> Path:
+        home = self.path.parent / "home"
+        data = home / "Library" / "Application Support" / "Microsoft Edge"
+        (data / "Profile 1").mkdir(parents=True)
+        (data / "Local State").write_text(
+            json.dumps({"profile": {"info_cache": {"Profile 1": {"name": COMMONS}}}}),
+            encoding="utf-8",
+        )
+        return home
+
+    def test_planning_and_launching_never_use_the_system_default(self) -> None:
+        # The real plan_launch and launch run here; only the process spawn is
+        # replaced. Once bunnify is the default browser, either lookup or
+        # handing the link to webbrowser would come straight back to it.
+        home = self._home_with_edge_profiles()
+        self.write(f"{EDGE_DEFAULT}{BRK_RULES}")
+        spawned: list[tuple[str, ...]] = []
+        asked = MagicMock(side_effect=AssertionError("asked the system"))
+        opened = MagicMock(side_effect=AssertionError("opened via the system"))
+
+        def plan(url: str, spec: BrowserSpec) -> LaunchPlan:
+            return plan_launch(
+                url,
+                spec,
+                platform="darwin",
+                home=home,
+                find_app=lambda _name: "/Applications/Microsoft Edge.app",
+            )
+
+        def spawn(argv: tuple[str, ...]) -> int:
+            spawned.append(argv)
+            return 0
+
+        with (
+            patch("app.browser_launch.detect_default_browser_id", asked),
+            patch("webbrowser.open", opened),
+        ):
+            code = run_route(
+                [self.URL],
+                env_path=self.path,
+                print_fn=lambda *_args, **_kwargs: None,
+                theme=COLORS,
+                plan_fn=plan,
+                launch_fn=lambda planned: launch(planned, run=spawn),
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            spawned,
+            [
+                (
+                    "open",
+                    "-na",
+                    "/Applications/Microsoft Edge.app",
+                    "--args",
+                    "--profile-directory=Profile 1",
+                    self.URL,
+                )
+            ],
+        )
+        asked.assert_not_called()
+        opened.assert_not_called()
 
 
 class RouteCommandTests(_ConfigCase):

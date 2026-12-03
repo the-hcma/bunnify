@@ -90,27 +90,36 @@ def resolve_route(
 ) -> BrowserSpec:
     """The complete browser/profile ``url`` must open in; never the system default.
 
-    The matching rule (or, for an unmatched link, the configured default) is
-    completed from the default browser the usual way, and its browser must end
-    up named: a rule or default with only a profile borrows the default's
-    ``default_browser``, and with none to borrow the link is refused.
+    The default browser is read only when the link needs it, so a mistake in
+    ``default_browser`` never stops a link whose rule is already complete (the
+    same promise shortcut pins make):
+
+    - a rule naming a browser is used as written, completed from the default
+      the usual way (:func:`apply_default_browser`), which a broken default
+      does not stop;
+    - a rule naming only a profile borrows the browser from ``default_browser``;
+    - a link no rule matches opens in the configured default.
+
+    The browser must end up named, or the link is refused.
     """
     rule = match_url_rule(load_url_rules(env_path=env_path, environ=environ), url)
-    default = load_default_browser(env_path=env_path, environ=environ)
-    if rule is None:
-        if default is None:
-            raise BrowserLaunchError(
-                f"No {URL_RULES_KEY} entry matches {url} and no default browser "
-                "is set; add a rule or set default_browser in config.toml "
-                "(`bunnify browsers default`)"
-            )
-        spec: BrowserSpec | None = default
+    spec: BrowserSpec | None
+    if rule is not None and rule.spec.app is not None:
+        spec = apply_default_browser(rule.spec, env_path=env_path, environ=environ)
     else:
-        spec = apply_default_browser(rule.spec, default=default)
-        if spec.app is None and default is not None and default.app is not None:
-            # A profile pin is complete for opening, but a router still needs
-            # the browser named: borrow it from the configured default.
-            spec = BrowserSpec(app=default.app, profile=spec.profile)
+        default = load_default_browser(env_path=env_path, environ=environ)
+        if rule is None:
+            if default is None:
+                raise BrowserLaunchError(
+                    f"No {URL_RULES_KEY} entry matches {url} and no default "
+                    "browser is set; add a rule or set default_browser in "
+                    "config.toml (`bunnify browsers default`)"
+                )
+            spec = default
+        elif default is not None and default.app is not None:
+            spec = BrowserSpec(app=default.app, profile=rule.spec.profile)
+        else:
+            spec = rule.spec
     if spec is None or spec.app is None:
         raise BrowserLaunchError(
             f"Cannot route {url}: no browser is named. Set `browser` on the "

@@ -203,7 +203,7 @@ bunnify route --dry-run https://github.com/brk-tech-labs/engage   # prints the U
 ```
 
 - **`match`** is a case-insensitive glob (`*`, `?`, `[seq]`) over the link's host plus path: no scheme, query, fragment or port. `github.com/brk-tech-*` matches `https://GitHub.com/BRK-Tech-Labs/engage?tab=readme`. It does not match `https://github.com` itself, which has no path.
-- **`browser` and/or `profile`** work as in a shortcut's `browser` block (display name, case-sensitive). A rule with only a `profile` borrows the browser from `default_browser`.
+- **`browser` and/or `profile`** work as in a shortcut's `browser` block (display name, case-sensitive). A rule with only a `profile` borrows the browser from `default_browser`; a rule that names a browser (with or without a profile) does not need the default to be valid, so a typo there never stops such a link.
 - **First match wins.** Put the specific rules first.
 - **Links no rule matches** open in the default browser and profile from [Default browser and profile](#default-browser-and-profile).
 - **Only `http` and `https` links** are routed; anything else is refused.
