@@ -182,6 +182,35 @@ or point the shortcut at one of these.
 
 It never falls back to another profile, because opening a work-only page in the wrong profile is worse than not opening it.
 
+### Routing links with `url_rules`
+
+A shortcut can pin a profile, but a link that is only text (one an agent printed, one in a document) opens in the system default browser and profile. `bunnify route <url>` opens one web link in the browser and profile that the first matching rule in `config.toml` names:
+
+```toml
+[[url_rules]]
+match = "github.com/brk-tech-*"
+profile = "hcma @ BRK Commons"
+
+[[url_rules]]
+match = "github.com/enterprises/brk-tech*"
+browser = "edge"
+profile = "hcma @ BRK Commons"
+```
+
+```bash
+bunnify route https://github.com/brk-tech-labs/engage
+bunnify route --dry-run https://github.com/brk-tech-labs/engage   # prints the URL, and `browser: Edge, profile "hcma @ BRK Commons"` on stderr
+```
+
+- **`match`** is a case-insensitive glob (`*`, `?`, `[seq]`) over the link's host plus path: no scheme, query, fragment or port. `github.com/brk-tech-*` matches `https://GitHub.com/BRK-Tech-Labs/engage?tab=readme`. It does not match `https://github.com` itself, which has no path.
+- **`browser` and/or `profile`** work as in a shortcut's `browser` block (display name, case-sensitive). A rule with only a `profile` borrows the browser from `default_browser`.
+- **First match wins.** Put the specific rules first.
+- **Links no rule matches** open in the default browser and profile from [Default browser and profile](#default-browser-and-profile).
+- **Only `http` and `https` links** are routed; anything else is refused.
+- **One config, several machines.** A `[[hosts.<name>.url_rules]]` list replaces the top-level list as a whole on that machine, and `url_rules = []` in a host table turns routing off there. See [Using one config on several machines](#using-one-config-on-several-machines).
+
+There is deliberately no fallback to the system default browser: the command is meant to be what a system-wide "default browser" hands links to, and asking the system which browser is the default would then ask bunnify itself. A link that needs the default browser, because no rule matches and no default is set, or because the rule and the default name only a profile, is refused with an error that says what to set, and nothing opens. Malformed rules (an unknown key, a `match` with a scheme, a `browser` other than `edge` or `chrome`) are errors too, naming the rule's position.
+
 ### macOS: reading profile names from Spotty Bunny
 
 Resolving a profile name means reading the browser's `Local State` file, which macOS protects as another app's data. A terminal you have granted access can read it, but Spotty Bunny runs under launchd and needs its own grant, or a profile shortcut fails with `Cannot read browser profiles … Operation not permitted`.
