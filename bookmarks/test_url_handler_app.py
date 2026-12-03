@@ -15,6 +15,7 @@ from app.url_handler_app import (
     HANDLER_VERSION,
     LSREGISTER,
     LinkHandlerError,
+    _applescript_string,
     build_script,
     handler_app_path,
     handler_status,
@@ -123,7 +124,8 @@ class InstallTests(_HomeCase):
 
     def test_the_compiled_script_targets_the_given_bunnify(self) -> None:
         self.install()
-        self.assertIn(str(self.bunnify), self.tools.script)
+        # The path is escaped for an AppleScript string (backslashes on Windows).
+        self.assertIn(_applescript_string(str(self.bunnify)), self.tools.script)
 
     def test_the_bundle_claims_web_links_with_its_own_identity(self) -> None:
         self.install()
