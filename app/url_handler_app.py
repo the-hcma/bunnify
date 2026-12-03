@@ -19,21 +19,28 @@ build, sign or register anything on a real machine.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import plistlib
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from xml.parsers.expat import ExpatError
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 
 from app.browser_launch import detect_default_browser_id
 from app.client import ClientError
 
 APP_NAME = "Bunnify Links.app"
+LOCK_NAME = ".bunnify-links.lock"
 BUNDLE_ID = "com.thehcma.bunnify.links"
 HANDLER_VERSION = 5
 """Bump when the generated app changes, so ``upgrade`` rebuilds older ones."""
@@ -192,29 +199,39 @@ def install_handler_app(
         )
         target.parent.mkdir(parents=True, exist_ok=True)
         backup = Path(work) / "previous" / APP_NAME
-        if target.exists():
-            runner([str(LSREGISTER), "-u", str(target)])
-            backup.parent.mkdir()
-            shutil.move(str(target), str(backup))
-        try:
-            shutil.copytree(built, target, symlinks=True)
-        except FileExistsError as exc:
-            # Someone else installed in the meantime; theirs is not ours to remove.
-            raise LinkHandlerError(
-                "Another install of the link handler app is in progress; "
-                "run the command again once it finishes."
-            ) from exc
-        except BaseException:
-            shutil.rmtree(target, ignore_errors=True)  # the partial copy we made
-            _restore(runner, backup, target)
-            raise
-        try:
-            _run_checked(runner, [str(LSREGISTER), "-f", str(target)], "register")
-        except BaseException:
-            shutil.rmtree(target, ignore_errors=True)
-            _restore(runner, backup, target)
-            raise
+        with _handler_lock(target.parent):
+            _swap_in(runner, built, target, backup)
     return target
+
+
+def _swap_in(runner: RunFn, built: Path, target: Path, backup: Path) -> None:
+    """Replace ``target`` with ``built`` and register it; undo it all on failure.
+
+    Runs under :func:`_handler_lock`, so the rollback can only ever remove or
+    restore what this call itself replaced.
+    """
+    if target.exists():
+        runner([str(LSREGISTER), "-u", str(target)])
+        backup.parent.mkdir()
+        shutil.move(str(target), str(backup))
+    try:
+        shutil.copytree(built, target, symlinks=True)
+    except FileExistsError as exc:
+        # Someone else installed in the meantime; theirs is not ours to remove.
+        raise LinkHandlerError(
+            "Another install of the link handler app is in progress; "
+            "run the command again once it finishes."
+        ) from exc
+    except BaseException:
+        shutil.rmtree(target, ignore_errors=True)  # the partial copy we made
+        _restore(runner, backup, target)
+        raise
+    try:
+        _run_checked(runner, [str(LSREGISTER), "-f", str(target)], "register")
+    except BaseException:
+        shutil.rmtree(target, ignore_errors=True)
+        _restore(runner, backup, target)
+        raise
 
 
 def uninstall_handler_app(
@@ -224,15 +241,38 @@ def uninstall_handler_app(
 ) -> bool:
     """Unregister and delete the app. ``False`` when it was not installed."""
     target = handler_app_path(home=home)
-    if not target.exists():
+    if not target.parent.is_dir():
         return False
-    (run or _default_run)([str(LSREGISTER), "-u", str(target)])
-    shutil.rmtree(target)
+    with _handler_lock(target.parent):
+        if not target.exists():
+            return False
+        (run or _default_run)([str(LSREGISTER), "-u", str(target)])
+        shutil.rmtree(target)
     return True
 
 
 _BUNNIFY_PATH_KEY = "BunnifyLinksBunnify"
 _VERSION_KEY = "BunnifyLinksVersion"
+
+
+@contextlib.contextmanager
+def _handler_lock(directory: Path) -> Iterator[None]:
+    """Hold an exclusive lock on the app directory while it is replaced or removed.
+
+    Install and uninstall share it, so two of them never interleave their
+    replace, register and rollback steps. The lock dies with the process.
+    Without ``fcntl`` (Windows, where the app is never built) it does nothing.
+    """
+    if fcntl is None:
+        yield
+        return
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / LOCK_NAME).open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _restore(runner: RunFn, backup: Path, target: Path) -> None:

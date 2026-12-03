@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import plistlib
 import tempfile
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
@@ -17,6 +18,7 @@ from app.url_handler_app import (
     LSREGISTER,
     LinkHandlerError,
     _applescript_string,
+    _handler_lock,
     build_script,
     handler_app_path,
     handler_status,
@@ -255,6 +257,41 @@ class InstallTests(_HomeCase):
             )
         self.assertIn("Cannot find the bunnify executable", str(ctx.exception))
         self.assertEqual(self.tools.calls, [])
+
+
+class LockTests(_HomeCase):
+    """Install and uninstall never interleave their replace/register/rollback."""
+
+    def finishes_while_locked(self, action) -> bool:
+        parent = handler_app_path(home=self.home).parent
+        done = threading.Event()
+        worker = threading.Thread(target=lambda: (action(), done.set()), daemon=True)
+        with _handler_lock(parent):
+            worker.start()
+            blocked = not done.wait(0.4)
+        worker.join(5)
+        self.assertTrue(done.is_set(), "the action must finish once unlocked")
+        return not blocked
+
+    def test_install_waits_for_the_lock(self) -> None:
+        self.assertFalse(self.finishes_while_locked(self.install))
+
+    def test_uninstall_waits_for_the_lock(self) -> None:
+        self.install()
+        self.assertFalse(
+            self.finishes_while_locked(
+                lambda: uninstall_handler_app(home=self.home, run=self.tools)
+            )
+        )
+
+    def test_the_lock_is_a_no_op_without_fcntl(self) -> None:
+        with mock.patch("app.url_handler_app.fcntl", None):
+            self.install()
+            self.assertTrue(uninstall_handler_app(home=self.home, run=self.tools))
+
+    def test_uninstalling_with_no_applications_folder_creates_nothing(self) -> None:
+        self.assertFalse(uninstall_handler_app(home=self.home, run=self.tools))
+        self.assertFalse((self.home / "Applications").exists())
 
 
 class UninstallTests(_HomeCase):
