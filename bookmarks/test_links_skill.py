@@ -16,6 +16,14 @@ CLAUDE_SHIM = ROOT / ".claude" / "skills" / "bunnify-links"
 COPILOT_SHIM = ROOT / ".github" / "instructions" / "bunnify-links.instructions.md"
 
 
+def _shim_target(shim: Path) -> Path:
+    """Where the shim points: a real symlink, or the text Git writes without symlinks."""
+    if shim.is_dir():
+        return shim.resolve()
+    # core.symlinks=false (a typical Windows checkout) stores the target as a file.
+    return (shim.parent / shim.read_text(encoding="utf-8").strip()).resolve()
+
+
 class LinksSkillTests(SimpleTestCase):
     def test_front_matter_names_the_skill(self) -> None:
         text = SKILL.read_text(encoding="utf-8")
@@ -45,7 +53,7 @@ class LinksSkillTests(SimpleTestCase):
             self.assertIn(variable, text)
 
     def test_the_shims_reach_the_one_source(self) -> None:
-        self.assertEqual(CLAUDE_SHIM.resolve(), SKILL.parent.resolve())
+        self.assertEqual(_shim_target(CLAUDE_SHIM), SKILL.parent.resolve())
         self.assertIn(
             ".agents/skills/bunnify-links/SKILL.md",
             COPILOT_SHIM.read_text(encoding="utf-8"),
