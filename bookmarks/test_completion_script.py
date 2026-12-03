@@ -66,6 +66,29 @@ class CompletionScriptTests(SimpleTestCase):
             _complete("bunnify", "spotty-bunny", "links", "un"), ["uninstall"]
         )
 
+    def test_global_options_may_sit_anywhere(self) -> None:
+        self.assertEqual(
+            _complete("bunnify", "spotty-bunny", "--color", "never", "links", ""),
+            ["install", "status", "uninstall"],
+        )
+        self.assertEqual(
+            _complete("bunnify", "--color", "never", "spotty-bunny", "links", "st"),
+            ["status"],
+        )
+        self.assertEqual(
+            _complete("bunnify", "spotty-bunny", "--env-file=x", "li"), ["links"]
+        )
+
+    def test_an_option_value_is_still_completed_after_spotty_bunny(self) -> None:
+        self.assertEqual(
+            _complete("bunnify", "spotty-bunny", "--color", "al"), ["always"]
+        )
+
+    def test_links_takes_only_one_action(self) -> None:
+        self.assertEqual(
+            _complete("bunnify", "spotty-bunny", "links", "status", ""), []
+        )
+
     def test_other_commands_offer_nothing(self) -> None:
         self.assertEqual(_complete("bunnify", "spotty-bunny", "status", ""), [])
         self.assertEqual(_complete("bunnify", "route", ""), [])

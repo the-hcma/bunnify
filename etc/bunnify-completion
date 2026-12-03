@@ -11,7 +11,9 @@ _bunnify_completion() {
     local cur
     local pending_option
     local expecting_option_value
+    local first_positional
     local first_positional_seen
+    local -a sub_words
     local i
     local reply
     local word
@@ -26,7 +28,9 @@ _bunnify_completion() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     pending_option=""
     expecting_option_value=false
+    first_positional=""
     first_positional_seen=false
+    sub_words=()
     list_keys_cmd=(bunnify --list-keys)
     color_values=(auto always never)
     edit_mode_values=(emacs vim)
@@ -71,26 +75,16 @@ _bunnify_completion() {
                 pending_option=""
                 ;;
             *)
-                first_positional_seen=true
+                if [[ "${first_positional_seen}" == false ]]; then
+                    first_positional_seen=true
+                    first_positional="${word}"
+                elif [[ "${first_positional}" == "spotty-bunny" ]]; then
+                    sub_words+=("${word}")
+                fi
                 ;;
         esac
-        if [[ "${first_positional_seen}" == true ]]; then
-            # `bunnify spotty-bunny <sub>` and `... links <action>` complete their
-            # own words; every other first word takes free-form arguments.
-            if [[ "${word}" == "spotty-bunny" ]]; then
-                if [[ "${COMP_WORDS[COMP_CWORD - 1]}" == "spotty-bunny" ]]; then
-                    COMPREPLY=()
-                    while IFS= read -r reply; do
-                        COMPREPLY+=("${reply}")
-                    done < <(compgen -W "${spotty_bunny_commands[*]}" -- "${cur}")
-                elif [[ "${COMP_WORDS[COMP_CWORD - 1]}" == "links" &&
-                    "${COMP_WORDS[COMP_CWORD - 2]}" == "spotty-bunny" ]]; then
-                    COMPREPLY=()
-                    while IFS= read -r reply; do
-                        COMPREPLY+=("${reply}")
-                    done < <(compgen -W "${links_actions[*]}" -- "${cur}")
-                fi
-            fi
+        # Any first word but `spotty-bunny` takes free-form arguments.
+        if [[ "${first_positional_seen}" == true && "${first_positional}" != "spotty-bunny" ]]; then
             return 0
         fi
     done
@@ -122,6 +116,22 @@ _bunnify_completion() {
                 return 0
                 ;;
         esac
+    fi
+
+    # `bunnify spotty-bunny [options] <subcommand> [links <action>]`: global options
+    # may sit anywhere, so complete from the positional words collected above.
+    if [[ "${first_positional_seen}" == true ]]; then
+        COMPREPLY=()
+        if [[ "${#sub_words[@]}" -eq 0 ]]; then
+            while IFS= read -r reply; do
+                COMPREPLY+=("${reply}")
+            done < <(compgen -W "${spotty_bunny_commands[*]}" -- "${cur}")
+        elif [[ "${#sub_words[@]}" -eq 1 && "${sub_words[0]}" == "links" ]]; then
+            while IFS= read -r reply; do
+                COMPREPLY+=("${reply}")
+            done < <(compgen -W "${links_actions[*]}" -- "${cur}")
+        fi
+        return 0
     fi
 
     # Detach stdin so resolve_base_url does not prompt (and persist) during Tab

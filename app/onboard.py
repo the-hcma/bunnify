@@ -523,6 +523,7 @@ def _format_spotty_bunny_section(state: InstallState, step: int) -> list[str]:
         "     bunnify onboard                 # offers macOS deps + install",
         "     pipx install --force 'bunnify[macos]'",
         "     bunnify spotty-bunny install",
+        *_LINK_ROUTING_LINES,
         "   Guide: https://github.com/the-hcma/bunnify/blob/main/docs/LOCAL.md",
         "",
     ]

@@ -137,12 +137,12 @@ class OnboardTests(SimpleTestCase):
         return InstallState(**fields)  # pyright: ignore[reportArgumentType]
 
     def test_macos_step_mentions_link_routing_whether_or_not_installed(self) -> None:
-        for installed in (False, True):
-            with self.subTest(installed=installed):
+        for extra, installed in ((True, False), (True, True), (False, False)):
+            with self.subTest(macos_extra=extra, installed=installed):
                 text = format_onboarding_text(
                     self._state(
                         macos_platform=True,
-                        macos_extra=True,
+                        macos_extra=extra,
                         spotty_agent_installed=installed,
                     )
                 )
