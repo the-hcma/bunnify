@@ -19,21 +19,23 @@ build, sign or register anything on a real machine.
 
 from __future__ import annotations
 
+import os
 import plistlib
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from app.browser_launch import detect_default_browser_id
 from app.client import ClientError
 
 APP_NAME = "Bunnify Links.app"
 BUNDLE_ID = "com.thehcma.bunnify.links"
-HANDLER_VERSION = 4
+HANDLER_VERSION = 5
 """Bump when the generated app changes, so ``upgrade`` rebuilds older ones."""
 
 
@@ -48,6 +50,14 @@ class HandlerStatus:
     bunnify: str | None = None
     """The ``bunnify`` executable the installed app runs, when it is installed."""
 
+
+ROUTE_ENV_VARS = (
+    "BUNNIFY_DATA_DIR",
+    "BUNNIFY_HOST",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+)
+"""Overrides a terminal run honors that a Finder-launched app would not inherit."""
 
 LSREGISTER = Path(
     "/System/Library/Frameworks/CoreServices.framework/Frameworks"
@@ -65,18 +75,27 @@ RunFn = Callable[[Sequence[str]], tuple[int, str]]
 TOOL_TIMEOUT_S = 60
 
 
-def build_script(bunnify: str) -> str:
+def build_script(bunnify: str, env: Mapping[str, str] | None = None) -> str:
     """The AppleScript the app runs: hand each link to ``bunnify route``.
+
+    ``env`` holds the location overrides in effect at install time
+    (:data:`ROUTE_ENV_VARS`), passed through ``env`` so the app reads the same
+    config and data as a terminal run.
 
     A failure (a refused link, a missing profile) becomes a notification instead
     of an error dialog, because the app has no window and the person who clicked
     needs to know why nothing opened.
     """
     command = _applescript_string(bunnify)
+    assignments = "".join(
+        f'quoted form of "{_applescript_string(f"{key}={value}")}" & " " & '
+        for key, value in (env or {}).items()
+    )
+    prefix = f'"env " & {assignments}' if assignments else ""
     return (
         "on open location theURL\n"
         "\ttry\n"
-        f'\t\tdo shell script quoted form of "{command}" '
+        f'\t\tdo shell script {prefix}quoted form of "{command}" '
         '& " route " & quoted form of theURL\n'
         "\ton error errorMessage\n"
         "\t\ttry\n"
@@ -142,6 +161,7 @@ def install_handler_app(
     home: Path | None = None,
     platform: str | None = None,
     run: RunFn | None = None,
+    environ: Mapping[str, str] | None = None,
 ) -> Path:
     """Build, sign and register the app, replacing an older one. Returns its path.
 
@@ -158,7 +178,9 @@ def install_handler_app(
     with tempfile.TemporaryDirectory(prefix="bunnify-links-") as work:
         source = Path(work) / "links.applescript"
         built = Path(work) / APP_NAME
-        source.write_text(build_script(str(bunnify)), encoding="utf-8")
+        source.write_text(
+            build_script(str(bunnify), _route_env(environ)), encoding="utf-8"
+        )
         _run_checked(runner, ["osacompile", "-o", str(built), str(source)], "build")
         _patch_info_plist(built / "Contents" / "Info.plist", bunnify)
         # Sign before touching the installed app: a failure here must leave the
@@ -176,12 +198,21 @@ def install_handler_app(
             shutil.move(str(target), str(backup))
         try:
             shutil.copytree(built, target, symlinks=True)
+        except FileExistsError as exc:
+            # Someone else installed in the meantime; theirs is not ours to remove.
+            raise LinkHandlerError(
+                "Another install of the link handler app is in progress; "
+                "run the command again once it finishes."
+            ) from exc
+        except BaseException:
+            shutil.rmtree(target, ignore_errors=True)  # the partial copy we made
+            _restore(runner, backup, target)
+            raise
+        try:
             _run_checked(runner, [str(LSREGISTER), "-f", str(target)], "register")
         except BaseException:
             shutil.rmtree(target, ignore_errors=True)
-            if backup.exists():
-                shutil.move(str(backup), str(target))
-                runner([str(LSREGISTER), "-f", str(target)])
+            _restore(runner, backup, target)
             raise
     return target
 
@@ -202,6 +233,20 @@ def uninstall_handler_app(
 
 _BUNNIFY_PATH_KEY = "BunnifyLinksBunnify"
 _VERSION_KEY = "BunnifyLinksVersion"
+
+
+def _restore(runner: RunFn, backup: Path, target: Path) -> None:
+    """Put the app this install moved aside back, if it moved one."""
+    if backup.exists():
+        shutil.move(str(backup), str(target))
+        runner([str(LSREGISTER), "-f", str(target)])
+
+
+def _route_env(environ: Mapping[str, str] | None) -> dict[str, str]:
+    source = os.environ if environ is None else environ
+    return {
+        key: source[key] for key in ROUTE_ENV_VARS if (source.get(key) or "").strip()
+    }
 
 
 def _applescript_string(text: str) -> str:
@@ -273,7 +318,7 @@ def _read_info(app: Path) -> dict[str, object] | None:
     try:
         with (app / "Contents" / "Info.plist").open("rb") as handle:
             data = plistlib.load(handle)
-    except OSError, plistlib.InvalidFileException, ValueError:
+    except OSError, plistlib.InvalidFileException, ExpatError, ValueError:
         return None
     return data if isinstance(data, dict) else None
 

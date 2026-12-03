@@ -6,6 +6,7 @@ import plistlib
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+from unittest import mock
 
 from django.test import SimpleTestCase
 
@@ -102,6 +103,21 @@ class BuildScriptTests(SimpleTestCase):
         script = build_script('/odd "dir"\\bin/bunnify')
         self.assertIn('quoted form of "/odd \\"dir\\"\\\\bin/bunnify"', script)
 
+    def test_location_overrides_are_passed_to_the_command(self) -> None:
+        script = build_script(
+            "/b", {"BUNNIFY_DATA_DIR": "/data dir", "XDG_CONFIG_HOME": "/cfg"}
+        )
+        self.assertIn(
+            'do shell script "env " & quoted form of "BUNNIFY_DATA_DIR=/data dir" '
+            '& " " & quoted form of "XDG_CONFIG_HOME=/cfg" & " " & '
+            'quoted form of "/b" & " route " & quoted form of theURL',
+            script,
+        )
+
+    def test_without_overrides_the_command_is_unchanged(self) -> None:
+        self.assertNotIn('"env "', build_script("/b"))
+        self.assertNotIn('"env "', build_script("/b", {}))
+
     def test_a_local_file_gets_a_notification_not_silence(self) -> None:
         script = build_script("/b")
         self.assertIn("on open theFiles", script)
@@ -170,6 +186,36 @@ class InstallTests(_HomeCase):
         self.assertIn("build", str(ctx.exception))
         self.assertIn("osacompile exploded", str(ctx.exception))
         self.assertTrue((target / "keep").exists())
+
+    def test_install_captures_the_overrides_in_effect(self) -> None:
+        self.install(
+            environ={
+                "BUNNIFY_DATA_DIR": "/custom/data",
+                "XDG_CONFIG_HOME": " ",
+                "UNRELATED": "x",
+            }
+        )
+        self.assertIn("BUNNIFY_DATA_DIR=/custom/data", self.tools.script)
+        self.assertNotIn("XDG_CONFIG_HOME", self.tools.script)
+        self.assertNotIn("UNRELATED", self.tools.script)
+
+    def test_an_overlapping_install_does_not_delete_the_others_app(self) -> None:
+        target = handler_app_path(home=self.home)
+
+        def other_install_wins(built: object, destination: object, **kw: object):
+            target.mkdir(parents=True)
+            (target / "theirs").write_text("working", encoding="utf-8")
+            raise FileExistsError(str(destination))
+
+        with (
+            mock.patch(
+                "app.url_handler_app.shutil.copytree", side_effect=other_install_wins
+            ),
+            self.assertRaises(LinkHandlerError) as ctx,
+        ):
+            self.install()
+        self.assertIn("in progress", str(ctx.exception))
+        self.assertTrue((target / "theirs").exists())
 
     def test_a_failed_signature_leaves_the_working_install_alone(self) -> None:
         target = self.install()
@@ -271,6 +317,13 @@ class StatusTests(_HomeCase):
                     home=self.home, default_id=lambda i=identifier: i
                 )
                 self.assertIs(status.is_default, expected)
+
+    def test_truncated_xml_in_the_info_plist_means_not_installed(self) -> None:
+        target = self.install()
+        (target / "Contents" / "Info.plist").write_text(
+            '<?xml version="1.0"?><plist><dict><key>CFBundleName', encoding="utf-8"
+        )
+        self.assertFalse(self.status().installed)
 
     def test_an_unreadable_info_plist_means_not_installed(self) -> None:
         target = self.install()

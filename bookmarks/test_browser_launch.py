@@ -17,8 +17,10 @@ from django.test import Client, SimpleTestCase, TestCase
 from app import browser_launch
 from app.browser_launch import (
     BrowserLaunchError,
+    BrowserProfileNotFoundError,
     BrowserProfilesAccessError,
     LaunchPlan,
+    _cache_file,
     _profiles_for_launch,
     browser_from_identifier,
     detect_default_browser_id,
@@ -29,6 +31,7 @@ from app.browser_launch import (
     plan_launch,
     refresh_profile_cache,
     resolve_profile_dir,
+    save_profile_cache,
     user_data_dir,
 )
 from app.browser_spec import BrowserSpec, parse_browser_spec
@@ -656,19 +659,61 @@ class ProfileCacheTests(SimpleTestCase):
         _profiles_for_launch(self.user_data, self.cache)
         self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
 
+    def test_saves_for_different_browsers_do_not_overwrite_each_other(self) -> None:
+        other = self.root / "chrome"
+        (other / "Default").mkdir(parents=True)
+        save_profile_cache(self.cache, self.user_data, {"Profile 1": "Commons"})
+        save_profile_cache(self.cache, other, {"Default": "Me"})
+        self.assertEqual(
+            load_profile_cache(self.cache, self.user_data), {"Profile 1": "Commons"}
+        )
+        self.assertEqual(load_profile_cache(self.cache, other), {"Default": "Me"})
+
+    def test_a_name_missing_from_the_remembered_list_says_to_refresh(self) -> None:
+        _profiles_for_launch(self.user_data, self.cache)
+        with (
+            patch("app.browser_launch.user_data_dir", return_value=self.user_data),
+            self.deny_reads(),
+            self.assertRaises(BrowserProfileNotFoundError) as ctx,
+        ):
+            plan_launch(
+                "https://example.com",
+                BrowserSpec(app="edge", profile="Brand New"),
+                platform="darwin",
+                find_app=lambda name: "/Applications/Edge.app",
+                profile_cache=self.cache,
+            )
+        message = str(ctx.exception)
+        self.assertIn("remembered from the last terminal run", message)
+        self.assertIn("links install", message)
+        self.assertNotIn("create or rename", message)
+
+    def test_a_missing_name_on_a_live_list_keeps_the_usual_message(self) -> None:
+        with (
+            patch("app.browser_launch.user_data_dir", return_value=self.user_data),
+            self.assertRaises(BrowserProfileNotFoundError) as ctx,
+        ):
+            plan_launch(
+                "https://example.com",
+                BrowserSpec(app="edge", profile="Brand New"),
+                platform="darwin",
+                find_app=lambda name: "/Applications/Edge.app",
+                profile_cache=self.cache,
+            )
+        self.assertIn("create or rename", str(ctx.exception))
+
     def test_remembered_profiles_are_per_user_data_directory(self) -> None:
         _profiles_for_launch(self.user_data, self.cache)
         self.assertIsNone(load_profile_cache(self.cache, self.root / "chrome"))
 
     def test_a_corrupt_or_odd_cache_is_ignored(self) -> None:
-        self.cache.write_text("nope", encoding="utf-8")
+        entry = _cache_file(self.cache, self.user_data)
+        entry.write_text("nope", encoding="utf-8")
         self.assertIsNone(load_profile_cache(self.cache, self.user_data))
-        self.cache.write_text(
-            json.dumps({str(self.user_data): ["x"]}), encoding="utf-8"
-        )
+        entry.write_text(json.dumps({"profiles": ["x"]}), encoding="utf-8")
         self.assertIsNone(load_profile_cache(self.cache, self.user_data))
-        self.cache.write_text(
-            json.dumps({str(self.user_data): {"../x": "bad", "Default": 3}}),
+        entry.write_text(
+            json.dumps({"profiles": {"../x": "bad", "Default": 3}}),
             encoding="utf-8",
         )
         self.assertIsNone(load_profile_cache(self.cache, self.user_data))
