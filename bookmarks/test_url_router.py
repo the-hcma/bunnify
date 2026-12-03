@@ -44,19 +44,24 @@ EDGE_DEFAULT = f'default_browser = "edge"\ndefault_browser_profile = "{TECH}"\n'
 _host_patch = patch("app.config._system_host_label", return_value=HOST)
 # A developer's own BUNNIFY_HOST must not override the host these tests assume.
 _env_patch = patch.dict(os.environ)
-_data_dir = tempfile.TemporaryDirectory()
+_data_dir: tempfile.TemporaryDirectory[str] | None = None
 
 
 def setUpModule() -> None:  # noqa: N802 - unittest hook
     _env_patch.start()
     os.environ.pop("BUNNIFY_HOST", None)
     # Planning remembers profile names; never into a developer's real data dir.
+    # Created here, not at import: parallel test workers fork after import and
+    # each must own its directory.
+    global _data_dir
+    _data_dir = tempfile.TemporaryDirectory()
     os.environ["BUNNIFY_DATA_DIR"] = _data_dir.name
     _host_patch.start()
 
 
 def tearDownModule() -> None:  # noqa: N802 - unittest hook
-    _data_dir.cleanup()
+    if _data_dir is not None:
+        _data_dir.cleanup()
     _host_patch.stop()
     _env_patch.stop()
 

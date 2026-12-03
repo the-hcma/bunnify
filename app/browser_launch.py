@@ -407,9 +407,16 @@ def save_profile_cache(
             known = {}
         known[str(user_data)] = dict(profiles)
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(
-            json.dumps(known, indent=2, sort_keys=True), encoding="utf-8"
-        )
+        # Replace atomically so a launch reading at the same moment sees the
+        # old file or the new one, never a half-written one.
+        scratch = cache_path.with_name(f"{cache_path.name}.{os.getpid()}.tmp")
+        try:
+            scratch.write_text(
+                json.dumps(known, indent=2, sort_keys=True), encoding="utf-8"
+            )
+            os.replace(scratch, cache_path)
+        finally:
+            scratch.unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -426,7 +433,11 @@ def load_profile_cache(cache_path: Path, user_data: Path) -> dict[str, str] | No
     cached = {
         directory: name
         for directory, name in entry.items()
-        if isinstance(name, str) and _is_profile_dir_name(directory)
+        if isinstance(name, str)
+        and _is_profile_dir_name(directory)
+        # A deleted profile must not resolve: launching it would create a
+        # fresh one, which the live reader refuses for the same reason.
+        and (user_data / directory).is_dir()
     }
     return cached or None
 

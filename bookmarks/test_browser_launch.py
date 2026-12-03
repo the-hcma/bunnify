@@ -626,7 +626,11 @@ class ProfileCacheTests(SimpleTestCase):
     def test_a_denied_read_with_nothing_remembered_explains_the_alternative(
         self,
     ) -> None:
-        with self.deny_reads(), self.assertRaises(BrowserProfilesAccessError) as ctx:
+        with (
+            patch("app.browser_launch.sys.platform", "darwin"),
+            self.deny_reads(),
+            self.assertRaises(BrowserProfilesAccessError) as ctx,
+        ):
             _profiles_for_launch(self.user_data, self.cache)
         self.assertIn("Full Disk Access", str(ctx.exception))
         self.assertIn("links install", str(ctx.exception))
@@ -642,6 +646,15 @@ class ProfileCacheTests(SimpleTestCase):
         self.state.write_text("{not json", encoding="utf-8")
         with self.assertRaises(BrowserLaunchError):
             _profiles_for_launch(self.user_data, self.cache)
+
+    def test_a_remembered_profile_that_was_deleted_does_not_resolve(self) -> None:
+        _profiles_for_launch(self.user_data, self.cache)
+        (self.user_data / "Profile 1").rmdir()
+        self.assertIsNone(load_profile_cache(self.cache, self.user_data))
+
+    def test_saving_leaves_no_scratch_file_behind(self) -> None:
+        _profiles_for_launch(self.user_data, self.cache)
+        self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
 
     def test_remembered_profiles_are_per_user_data_directory(self) -> None:
         _profiles_for_launch(self.user_data, self.cache)

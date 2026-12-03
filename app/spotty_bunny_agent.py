@@ -639,7 +639,15 @@ def links_command(
             else f"{COMMAND_NAME}: the link handler app is not installed"
         )
         return 0
-    return 0 if _sync_link_handler(binary, home=root, err=err, run=link_run) else 1
+    synced = _sync_link_handler(
+        binary,
+        home=root,
+        err=err,
+        run=link_run,
+        default_id=link_default_id,
+        explicit=True,
+    )
+    return 0 if synced else 1
 
 
 def hotkey_command(rest: Sequence[str] = ()) -> int:
@@ -958,14 +966,23 @@ def _sync_link_handler(
     home: Path,
     err: Callable[[str], None],
     run: RunFn | None,
+    default_id: Callable[[], str | None] | None = None,
+    explicit: bool = False,
 ) -> bool:
     """Install or refresh the link handler app. Never fails the caller's command.
 
-    Skipped quietly when no ``bunnify`` sits beside *binary*; a build failure is
-    a warning because the service itself does not depend on the app.
+    Skipped quietly when no ``bunnify`` sits beside *binary* (said out loud when
+    the person asked for the app, ``explicit``); a build failure is a warning
+    because the service itself does not depend on the app.
     """
     bunnify = _bunnify_beside(binary)
     if bunnify is None:
+        if explicit:
+            err(
+                f"{COMMAND_NAME}: cannot find a bunnify executable next to "
+                f"{binary or COMMAND_NAME}; reinstall bunnify so both come from "
+                "one package."
+            )
         return False
     if run is None:  # a real install; tests inject a runner and keep the cache alone
         refresh_profile_cache(profile_cache_path())
@@ -975,7 +992,7 @@ def _sync_link_handler(
         err(f"{COMMAND_NAME}: warning: link handler app not installed: {exc}")
         return False
     err(f"{COMMAND_NAME}: link handler app {path}")
-    if not handler_status(bunnify=bunnify, home=home).is_default:
+    if not handler_status(bunnify=bunnify, home=home, default_id=default_id).is_default:
         err(LINKS_DEFAULT_HINT)
     try:
         configured = load_default_browser() is not None

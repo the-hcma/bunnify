@@ -155,15 +155,28 @@ def install_handler_app(
         source.write_text(build_script(str(bunnify)), encoding="utf-8")
         _run_checked(runner, ["osacompile", "-o", str(built), str(source)], "build")
         _patch_info_plist(built / "Contents" / "Info.plist", bunnify)
+        # Sign before touching the installed app: a failure here must leave the
+        # working one alone (it may be the default browser).
+        _run_checked(
+            runner,
+            ["codesign", "--force", "--deep", "--sign", "-", str(built)],
+            "sign",
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        backup = Path(work) / "previous" / APP_NAME
         if target.exists():
             runner([str(LSREGISTER), "-u", str(target)])
-            shutil.rmtree(target)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(built, target, symlinks=True)
-    _run_checked(
-        runner, ["codesign", "--force", "--deep", "--sign", "-", str(target)], "sign"
-    )
-    _run_checked(runner, [str(LSREGISTER), "-f", str(target)], "register")
+            backup.parent.mkdir()
+            shutil.move(str(target), str(backup))
+        try:
+            shutil.copytree(built, target, symlinks=True)
+            _run_checked(runner, [str(LSREGISTER), "-f", str(target)], "register")
+        except BaseException:
+            shutil.rmtree(target, ignore_errors=True)
+            if backup.exists():
+                shutil.move(str(backup), str(target))
+                runner([str(LSREGISTER), "-f", str(target)])
+            raise
     return target
 
 

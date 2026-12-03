@@ -111,7 +111,9 @@ class InstallTests(_HomeCase):
         target = self.install()
         self.assertEqual(target, self.home / "Applications" / APP_NAME)
         self.assertEqual(self.tools.tools(), ["osacompile", "codesign", "lsregister"])
-        self.assertEqual(self.tools.calls[1][-1], str(target))
+        # Signed where it was built, before anything installed is touched.
+        self.assertNotEqual(self.tools.calls[1][-1], str(target))
+        self.assertTrue(self.tools.calls[1][-1].endswith(APP_NAME))
         self.assertEqual(self.tools.calls[2], (str(LSREGISTER), "-f", str(target)))
 
     def test_the_compiled_script_targets_the_given_bunnify(self) -> None:
@@ -147,9 +149,9 @@ class InstallTests(_HomeCase):
         self.tools.calls.clear()
         self.install()
         self.assertEqual(
-            self.tools.tools(), ["osacompile", "lsregister", "codesign", "lsregister"]
+            self.tools.tools(), ["osacompile", "codesign", "lsregister", "lsregister"]
         )
-        self.assertEqual(self.tools.calls[1][1], "-u")
+        self.assertEqual(self.tools.calls[2][1], "-u")
         self.assertFalse((target / "stale-marker").exists())
 
     def test_a_failed_build_leaves_a_working_install_alone(self) -> None:
@@ -160,6 +162,22 @@ class InstallTests(_HomeCase):
             self.install()
         self.assertIn("build", str(ctx.exception))
         self.assertIn("osacompile exploded", str(ctx.exception))
+        self.assertTrue((target / "keep").exists())
+
+    def test_a_failed_signature_leaves_the_working_install_alone(self) -> None:
+        target = self.install()
+        (target / "keep").write_text("working", encoding="utf-8")
+        self.tools.fail = "codesign"
+        with self.assertRaises(LinkHandlerError):
+            self.install()
+        self.assertTrue((target / "keep").exists())
+
+    def test_a_failed_registration_restores_the_previous_app(self) -> None:
+        target = self.install()
+        (target / "keep").write_text("working", encoding="utf-8")
+        self.tools.fail = "lsregister"
+        with self.assertRaises(LinkHandlerError):
+            self.install()
         self.assertTrue((target / "keep").exists())
 
     def test_signing_and_registering_failures_are_reported(self) -> None:

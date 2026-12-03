@@ -57,6 +57,11 @@ class _Case(SimpleTestCase):
         )
         self.load_default = patcher.start()
         self.addCleanup(patcher.stop)
+        # The installer checks the host it really runs on; these tests are
+        # about the lifecycle, so pretend to be macOS on any CI runner.
+        platform = mock.patch("app.url_handler_app.sys.platform", "darwin")
+        platform.start()
+        self.addCleanup(platform.stop)
 
     def links(self, *rest: str, **kwargs: object) -> int:
         return links_command(
@@ -104,6 +109,7 @@ class LinksCommandTests(_Case):
         self.bunnify.unlink()
         self.assertEqual(self.links("install"), 1)
         self.assertEqual(self.tools.calls, [])
+        self.assertTrue(any("cannot find a bunnify" in line for line in self.err))
 
     def test_status_defaults_and_reports_each_state(self) -> None:
         self.assertEqual(self.links(), 0)
