@@ -17,7 +17,7 @@ COPILOT_SHIM = ROOT / ".github" / "instructions" / "bunnify-links.instructions.m
 
 
 def _shim_target(shim: Path) -> Path:
-    """Where the shim points: a real symlink, or the text Git writes without symlinks."""
+    """Where the shim points: a real symlink, or the text file Git writes instead."""
     if shim.is_dir():
         return shim.resolve()
     # core.symlinks=false (a typical Windows checkout) stores the target as a file.
