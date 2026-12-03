@@ -380,19 +380,22 @@ class RealPlanningTests(_ConfigCase):
         )
         return home
 
-    def test_planning_and_launching_never_use_the_system_default(self) -> None:
-        # The real plan_launch and launch run here; only the process spawn is
-        # replaced. Once bunnify is the default browser, either lookup or
-        # handing the link to webbrowser would come straight back to it.
+    def _route(self, config: str, url: str) -> list[tuple[str, ...]]:
+        """Route ``url`` through the real plan_launch and launch.
+
+        Only the process spawn is replaced. Once bunnify is the default
+        browser, asking the system for it, or handing the link to webbrowser,
+        would come straight back to bunnify, so both fail the test.
+        """
         home = self._home_with_edge_profiles()
-        self.write(f"{EDGE_DEFAULT}{BRK_RULES}")
+        self.write(config)
         spawned: list[tuple[str, ...]] = []
         asked = MagicMock(side_effect=AssertionError("asked the system"))
         opened = MagicMock(side_effect=AssertionError("opened via the system"))
 
-        def plan(url: str, spec: BrowserSpec) -> LaunchPlan:
+        def plan(link: str, spec: BrowserSpec) -> LaunchPlan:
             return plan_launch(
-                url,
+                link,
                 spec,
                 platform="darwin",
                 home=home,
@@ -408,7 +411,7 @@ class RealPlanningTests(_ConfigCase):
             patch("webbrowser.open", opened),
         ):
             code = run_route(
-                [self.URL],
+                [url],
                 env_path=self.path,
                 print_fn=lambda *_args, **_kwargs: None,
                 theme=COLORS,
@@ -416,6 +419,24 @@ class RealPlanningTests(_ConfigCase):
                 launch_fn=lambda planned: launch(planned, run=spawn),
             )
         self.assertEqual(code, 0)
+        asked.assert_not_called()
+        opened.assert_not_called()
+        return spawned
+
+    def test_a_browser_only_rule_needs_no_default_and_no_system_lookup(self) -> None:
+        # An app-only spec is complete for planning: plan_launch consults the
+        # system only when the app is missing, which a routed spec never is.
+        spawned = self._route(
+            '[[url_rules]]\nmatch = "a.test*"\nbrowser = "edge"\n',
+            "https://a.test/x",
+        )
+        self.assertEqual(
+            spawned,
+            [("open", "-a", "/Applications/Microsoft Edge.app", "https://a.test/x")],
+        )
+
+    def test_planning_and_launching_never_use_the_system_default(self) -> None:
+        spawned = self._route(f"{EDGE_DEFAULT}{BRK_RULES}", self.URL)
         self.assertEqual(
             spawned,
             [
@@ -429,8 +450,22 @@ class RealPlanningTests(_ConfigCase):
                 )
             ],
         )
-        asked.assert_not_called()
-        opened.assert_not_called()
+
+    def test_an_unmatched_link_with_a_default_also_stays_off_the_system(self) -> None:
+        spawned = self._route(
+            f'default_browser = "edge"\n{BRK_RULES}', "https://example.com/"
+        )
+        self.assertEqual(
+            spawned,
+            [
+                (
+                    "open",
+                    "-a",
+                    "/Applications/Microsoft Edge.app",
+                    "https://example.com/",
+                )
+            ],
+        )
 
 
 class RouteCommandTests(_ConfigCase):
