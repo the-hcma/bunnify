@@ -81,8 +81,8 @@ ROUTE_ENV_VARS = (
 """Overrides a terminal run honors that a Finder-launched app would not inherit."""
 
 
-ROUTE_USAGE_MARKER = "usage: bunnify route"
-"""What a ``bunnify`` that supports ``route`` prints when called without a link."""
+ROUTE_HELP_MARKER = "bunnify route"
+"""What the ``--help`` of a ``bunnify`` that supports ``route`` documents."""
 
 RunFn = Callable[[Sequence[str]], tuple[int, str]]
 """Run one external tool: returns its exit code and its combined output."""
@@ -334,15 +334,17 @@ def _require_route_support(runner: RunFn, bunnify: Path) -> None:
     """Refuse to build an app around a ``bunnify`` that cannot route links.
 
     The app would be the default browser and every click would fail, so check
-    first: a release older than ``bunnify route`` answers ``Unknown shortcut``.
+    first. The probe is ``--help``, which is eager and runs nothing: calling
+    ``route`` itself on an older release would run an ordinary shortcut (start
+    the server, save preferences, open a user-defined ``route`` shortcut).
     """
-    _code, output = runner([str(bunnify), "route"])
-    if ROUTE_USAGE_MARKER not in output:
-        detail = f" (it said: {output})" if output else ""
+    _code, output = runner([str(bunnify), "--help"])
+    if ROUTE_HELP_MARKER not in output:
         raise LinkHandlerError(
-            f"{bunnify} does not support `bunnify route` yet{detail}. The link "
-            "handler app needs a bunnify release that includes it; upgrade "
-            "bunnify first. Nothing was changed."
+            f"{bunnify} does not support `bunnify route` yet (its --help does not "
+            "list it). The link handler app needs a bunnify release that includes "
+            "it; upgrade bunnify first. The existing link handler app, if any, was "
+            "left unchanged."
         )
 
 

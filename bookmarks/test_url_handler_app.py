@@ -39,11 +39,11 @@ class _FakeTools:
         self.script = ""
 
     def __call__(self, argv: Sequence[str]) -> tuple[int, str]:
-        if argv[-1] == "route":  # the support probe, not one of the build tools
+        if argv[-1] == "--help":  # the support probe, not one of the build tools
             self.probes.append(tuple(argv))
             if self.route_supported:
-                return 2, "usage: bunnify route [--dry-run] <url>"
-            return 1, "error: Unknown shortcut: route"
+                return 0, "Usage: bunnify [OPTIONS]\n  bunnify route <url>"
+            return 0, "Usage: bunnify [OPTIONS] [SHORTCUT_ARGS]..."
         self.calls.append(tuple(argv))
         tool = Path(argv[0]).name
         if tool == self.fail:
@@ -253,7 +253,10 @@ class InstallTests(_HomeCase):
 
     def test_it_probes_the_bunnify_it_is_about_to_bake_in(self) -> None:
         self.install()
-        self.assertEqual(self.tools.probes, [(str(self.bunnify), "route")])
+        # `--help` is eager and runs nothing; an older bunnify would run `route`
+        # as an ordinary shortcut, so the probe must never call it.
+        self.assertEqual(self.tools.probes, [(str(self.bunnify), "--help")])
+        self.assertFalse(any("route" in call for call in self.tools.calls))
 
     def test_a_bunnify_without_route_is_refused_before_anything_changes(self) -> None:
         target = self.install()
@@ -264,8 +267,7 @@ class InstallTests(_HomeCase):
             self.install()
         message = str(ctx.exception)
         self.assertIn("does not support `bunnify route`", message)
-        self.assertIn("Unknown shortcut: route", message)
-        self.assertIn("Nothing was changed", message)
+        self.assertIn("left unchanged", message)
         self.assertEqual(self.tools.calls, [])  # not even osacompile ran
         self.assertTrue((target / "keep").exists())
 

@@ -28,10 +28,10 @@ class _Tools:
         self.route_supported = True
 
     def __call__(self, argv: Sequence[str]) -> tuple[int, str]:
-        if argv[-1] == "route":  # does this bunnify support routing?
+        if argv[-1] == "--help":  # does this bunnify support routing?
             if self.route_supported:
-                return 2, "usage: bunnify route [--dry-run] <url>"
-            return 1, "error: Unknown shortcut: route"
+                return 0, "Usage: bunnify [OPTIONS]\n  bunnify route <url>"
+            return 0, "Usage: bunnify [OPTIONS] [SHORTCUT_ARGS]..."
         tool = Path(argv[0]).name
         self.calls.append(tool)
         if tool == self.fail:

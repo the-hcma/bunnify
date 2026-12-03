@@ -49,6 +49,11 @@ _bunnify_completion() {
     for ((i = 1; i < COMP_CWORD; i++)); do
         word="${COMP_WORDS[i]}"
         if [[ "${expecting_option_value}" == true ]]; then
+            # Bash's default word breaks split `--opt=value` into `--opt`, `=` and
+            # `value`; the `=` is not the value, so keep waiting for it.
+            if [[ "${word}" == "=" ]]; then
+                continue
+            fi
             if [[ "${pending_option}" == "--base-url" ]]; then
                 list_keys_cmd+=(--base-url "${word}")
             elif [[ "${pending_option}" == "--env-file" ]]; then

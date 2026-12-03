@@ -78,6 +78,19 @@ class CompletionScriptTests(SimpleTestCase):
         self.assertEqual(
             _complete("bunnify", "spotty-bunny", "--env-file=x", "li"), ["links"]
         )
+        # Bash's default word breaks split `--env-file=x` into three words.
+        self.assertEqual(
+            _complete("bunnify", "spotty-bunny", "--env-file", "=", "x", "li"),
+            ["links"],
+        )
+        self.assertEqual(
+            _complete("bunnify", "spotty-bunny", "--env-file", "=", "x", "links", ""),
+            ["install", "status", "uninstall"],
+        )
+        self.assertEqual(
+            _complete("bunnify", "--color", "=", "never", "spotty-bunny", "li"),
+            ["links"],
+        )
 
     def test_an_option_value_is_still_completed_after_spotty_bunny(self) -> None:
         self.assertEqual(
