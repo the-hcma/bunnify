@@ -1,0 +1,253 @@
+"""Tests for the macOS "Bunnify Links" handler app (no real build, sign or register)."""
+
+from __future__ import annotations
+
+import plistlib
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+
+from django.test import SimpleTestCase
+
+from app.url_handler_app import (
+    APP_NAME,
+    BUNDLE_ID,
+    HANDLER_VERSION,
+    LSREGISTER,
+    LinkHandlerError,
+    build_script,
+    handler_app_path,
+    handler_status,
+    install_handler_app,
+    uninstall_handler_app,
+)
+
+
+class _FakeTools:
+    """Stands in for osacompile, codesign and lsregister."""
+
+    def __init__(self, *, fail: str | None = None) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self.fail = fail
+        self.script = ""
+
+    def __call__(self, argv: Sequence[str]) -> tuple[int, str]:
+        self.calls.append(tuple(argv))
+        tool = Path(argv[0]).name
+        if tool == self.fail:
+            return 1, f"{tool} exploded"
+        if tool == "osacompile":
+            out = Path(argv[argv.index("-o") + 1])
+            self.script = Path(argv[-1]).read_text(encoding="utf-8")
+            (out / "Contents").mkdir(parents=True)
+            with (out / "Contents" / "Info.plist").open("wb") as handle:
+                plistlib.dump(
+                    {
+                        "CFBundleName": "links",
+                        "CFBundleExecutable": "applet",
+                        "NSCameraUsageDescription": "needs your camera",
+                        "NSContactsUsageDescription": "needs your contacts",
+                    },
+                    handle,
+                    fmt=plistlib.FMT_BINARY,
+                )
+        return 0, ""
+
+    def tools(self) -> list[str]:
+        return [Path(call[0]).name for call in self.calls]
+
+
+class _HomeCase(SimpleTestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.bunnify = self.home / "bin" / "bunnify"
+        self.bunnify.parent.mkdir()
+        self.bunnify.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.tools = _FakeTools()
+
+    def info(self) -> dict[str, object]:
+        path = handler_app_path(home=self.home) / "Contents" / "Info.plist"
+        with path.open("rb") as handle:
+            return plistlib.load(handle)
+
+    def install(self, **kwargs: object) -> Path:
+        return install_handler_app(
+            bunnify=self.bunnify,
+            home=self.home,
+            platform="darwin",
+            run=self.tools,
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+
+class BuildScriptTests(SimpleTestCase):
+    def test_links_are_passed_to_bunnify_route_quoted(self) -> None:
+        script = build_script("/Users/me/.local/bin/bunnify")
+        self.assertIn("on open location theURL", script)
+        self.assertIn(
+            'do shell script quoted form of "/Users/me/.local/bin/bunnify" '
+            '& " route " & quoted form of theURL',
+            script,
+        )
+
+    def test_a_failure_becomes_a_notification_not_a_dialog(self) -> None:
+        script = build_script("/b")
+        self.assertIn("on error errorMessage", script)
+        self.assertIn("display notification errorMessage", script)
+
+    def test_a_path_with_quotes_or_backslashes_cannot_break_out(self) -> None:
+        script = build_script('/odd "dir"\\bin/bunnify')
+        self.assertIn('quoted form of "/odd \\"dir\\"\\\\bin/bunnify"', script)
+
+    def test_opening_the_app_itself_explains_what_to_do(self) -> None:
+        self.assertIn("on run", build_script("/b"))
+        self.assertIn("default web browser", build_script("/b"))
+
+
+class InstallTests(_HomeCase):
+    def test_it_builds_signs_and_registers_in_that_order(self) -> None:
+        target = self.install()
+        self.assertEqual(target, self.home / "Applications" / APP_NAME)
+        self.assertEqual(self.tools.tools(), ["osacompile", "codesign", "lsregister"])
+        self.assertEqual(self.tools.calls[1][-1], str(target))
+        self.assertEqual(self.tools.calls[2], (str(LSREGISTER), "-f", str(target)))
+
+    def test_the_compiled_script_targets_the_given_bunnify(self) -> None:
+        self.install()
+        self.assertIn(str(self.bunnify), self.tools.script)
+
+    def test_the_bundle_claims_web_links_with_its_own_identity(self) -> None:
+        self.install()
+        info = self.info()
+        self.assertEqual(info["CFBundleIdentifier"], BUNDLE_ID)
+        self.assertEqual(
+            info["CFBundleURLTypes"],
+            [{"CFBundleURLName": "Web link", "CFBundleURLSchemes": ["http", "https"]}],
+        )
+        self.assertIs(info["LSUIElement"], True)
+        self.assertEqual(info["CFBundleExecutable"], "applet")
+
+    def test_it_records_what_it_was_built_for(self) -> None:
+        self.install()
+        info = self.info()
+        self.assertEqual(info["BunnifyLinksVersion"], HANDLER_VERSION)
+        self.assertEqual(info["BunnifyLinksBunnify"], str(self.bunnify))
+
+    def test_privacy_prompts_the_applet_never_needs_are_dropped(self) -> None:
+        self.install()
+        self.assertEqual(
+            [key for key in self.info() if key.endswith("UsageDescription")], []
+        )
+
+    def test_reinstalling_unregisters_and_replaces_the_old_app(self) -> None:
+        target = self.install()
+        (target / "stale-marker").write_text("old", encoding="utf-8")
+        self.tools.calls.clear()
+        self.install()
+        self.assertEqual(
+            self.tools.tools(), ["osacompile", "lsregister", "codesign", "lsregister"]
+        )
+        self.assertEqual(self.tools.calls[1][1], "-u")
+        self.assertFalse((target / "stale-marker").exists())
+
+    def test_a_failed_build_leaves_a_working_install_alone(self) -> None:
+        target = self.install()
+        (target / "keep").write_text("working", encoding="utf-8")
+        self.tools.fail = "osacompile"
+        with self.assertRaises(LinkHandlerError) as ctx:
+            self.install()
+        self.assertIn("build", str(ctx.exception))
+        self.assertIn("osacompile exploded", str(ctx.exception))
+        self.assertTrue((target / "keep").exists())
+
+    def test_signing_and_registering_failures_are_reported(self) -> None:
+        for tool, word in (("codesign", "sign"), ("lsregister", "register")):
+            with self.subTest(tool):
+                self.tools.fail = tool
+                with self.assertRaises(LinkHandlerError) as ctx:
+                    self.install()
+                self.assertIn(f"Could not {word}", str(ctx.exception))
+
+    def test_it_refuses_other_platforms_and_a_missing_bunnify(self) -> None:
+        with self.assertRaises(LinkHandlerError):
+            install_handler_app(
+                bunnify=self.bunnify, home=self.home, platform="linux", run=self.tools
+            )
+        with self.assertRaises(LinkHandlerError) as ctx:
+            install_handler_app(
+                bunnify=self.home / "missing",
+                home=self.home,
+                platform="darwin",
+                run=self.tools,
+            )
+        self.assertIn("Cannot find the bunnify executable", str(ctx.exception))
+        self.assertEqual(self.tools.calls, [])
+
+
+class UninstallTests(_HomeCase):
+    def test_it_unregisters_then_deletes(self) -> None:
+        target = self.install()
+        self.tools.calls.clear()
+        self.assertTrue(uninstall_handler_app(home=self.home, run=self.tools))
+        self.assertEqual(self.tools.calls, [(str(LSREGISTER), "-u", str(target))])
+        self.assertFalse(target.exists())
+
+    def test_nothing_installed_is_a_quiet_no_op(self) -> None:
+        self.assertFalse(uninstall_handler_app(home=self.home, run=self.tools))
+        self.assertEqual(self.tools.calls, [])
+
+
+class StatusTests(_HomeCase):
+    def status(self, **kwargs: object):
+        return handler_status(
+            home=self.home,
+            default_id=lambda: None,
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    def test_not_installed(self) -> None:
+        status = self.status()
+        self.assertFalse(status.installed)
+        self.assertFalse(status.current)
+        self.assertIsNone(status.bunnify)
+
+    def test_installed_and_current(self) -> None:
+        self.install()
+        status = self.status(bunnify=self.bunnify)
+        self.assertTrue(status.installed)
+        self.assertTrue(status.current)
+        self.assertEqual(status.bunnify, str(self.bunnify))
+
+    def test_an_app_built_for_another_bunnify_is_stale(self) -> None:
+        self.install()
+        self.assertFalse(self.status(bunnify=self.home / "elsewhere").current)
+
+    def test_an_app_from_an_older_build_is_stale(self) -> None:
+        target = self.install()
+        path = target / "Contents" / "Info.plist"
+        info = self.info()
+        info["BunnifyLinksVersion"] = HANDLER_VERSION - 1
+        with path.open("wb") as handle:
+            plistlib.dump(info, handle)
+        self.assertFalse(self.status(bunnify=self.bunnify).current)
+
+    def test_it_reports_whether_it_is_the_default_browser(self) -> None:
+        self.install()
+        for identifier, expected in (
+            (BUNDLE_ID, True),
+            (BUNDLE_ID.upper(), True),
+            ("com.microsoft.edgemac", False),
+            (None, False),
+        ):
+            with self.subTest(identifier):
+                status = handler_status(
+                    home=self.home, default_id=lambda i=identifier: i
+                )
+                self.assertIs(status.is_default, expected)
+
+    def test_an_unreadable_info_plist_means_not_installed(self) -> None:
+        target = self.install()
+        (target / "Contents" / "Info.plist").write_text("not a plist", encoding="utf-8")
+        self.assertFalse(self.status().installed)

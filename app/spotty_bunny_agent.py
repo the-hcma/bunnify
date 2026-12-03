@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from app.browser_default import load_default_browser
+from app.browser_launch import BrowserLaunchError
 from app.process_marker import SPOTTY_BUNNY_COMPONENT, build_marker_arguments
 from app.spotty_bunny_cli import (
     COMMAND_NAME,
@@ -48,15 +50,33 @@ from app.spotty_bunny_tap_health import (
     read_spotty_bunny_health,
     tap_problem,
 )
+from app.url_handler_app import (
+    LinkHandlerError,
+    RunFn,
+    handler_status,
+    install_handler_app,
+    uninstall_handler_app,
+)
 from app.version import build_version
 
 AGENT_COMMANDS = frozenset(
-    {"doctor", "hotkey", "install", "status", "uninstall", "upgrade"}
+    {"doctor", "hotkey", "install", "links", "status", "uninstall", "upgrade"}
 )
 AGENT_LABEL = "com.thehcma.bunnify.spotty-bunny"
 AGENT_PLIST_NAME = f"{AGENT_LABEL}.plist"
 LAUNCHCTL_TIMEOUT_S = 10
 LAUNCHD_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+LINKS_DEFAULT_HINT = (
+    f'{COMMAND_NAME}: to route clicked links, choose "Bunnify Links" under System '
+    "Settings > Desktop & Dock > Default web browser, and add [[url_rules]] to "
+    "config.toml (docs/CONFIG.md)."
+)
+LINKS_NO_DEFAULT_WARNING = (
+    f"{COMMAND_NAME}: warning: no default_browser is set in config.toml, so links "
+    "no rule matches will not open (routing never uses the system default). "
+    "Run: bunnify browsers default"
+)
+LINKS_USAGE = f"usage: {COMMAND_NAME} links [status|install|uninstall]"
 CHORD_RETRY_HINT = f"""\
 {COMMAND_NAME}: the overlay may need a fresh launchd process after granting
 Accessibility / Input Monitoring. Restarting the agent — test again when ready.
@@ -101,7 +121,7 @@ TCC_PROBE_POLL_S = 0.1
 TCC_PROBE_TIMEOUT_S = 15
 UNKNOWN_COMMAND_MESSAGE = (
     f"{COMMAND_NAME}: unknown command '{{command}}'. "
-    "Use doctor, hotkey, install, uninstall, status, or upgrade; "
+    "Use doctor, hotkey, install, links, uninstall, status, or upgrade; "
     "or run with no subcommand for the foreground overlay."
 )
 
@@ -360,6 +380,7 @@ def install_agent(
     *,
     home: Path | None = None,
     launchctl: LaunchctlFn | None = None,
+    link_run: RunFn | None = None,
     open_settings: OpenSettingsFn | None = None,
     pid_dir: Path | None = None,
     platform: str | None = None,
@@ -421,6 +442,7 @@ def install_agent(
     err(f"{COMMAND_NAME}: installed LaunchAgent {AGENT_LABEL}")
     err(f"{COMMAND_NAME}: plist {plist}")
     err(f"{COMMAND_NAME}: interpreter {interpreter_realpath(interpreter)}")
+    _sync_link_handler(binary, home=root, err=err, run=link_run)
     if skip_chord_confirm or _confirm_chord_works(
         plist,
         err=err,
@@ -548,6 +570,8 @@ def run_agent_command(
     """Dispatch a LaunchAgent subcommand. Extra argv is an error."""
     if command == "hotkey":
         return hotkey_command(rest)
+    if command == "links":
+        return links_command(rest, **kwargs)
     if rest:
         print(
             f"{COMMAND_NAME} {command}: unexpected arguments.",
@@ -566,6 +590,52 @@ def run_agent_command(
         return upgrade_agent(**kwargs)
     print(UNKNOWN_COMMAND_MESSAGE.format(command=command), file=sys.stderr)
     return 2
+
+
+def links_command(
+    rest: Sequence[str] = (),
+    *,
+    home: Path | None = None,
+    link_default_id: Callable[[], str | None] | None = None,
+    link_run: RunFn | None = None,
+    platform: str | None = None,
+    print_err: Callable[[str], None] | None = None,
+    print_fn: Callable[[str], None] | None = None,
+    program: Path | None = None,
+) -> int:
+    """Manage only the link handler app: ``links [status|install|uninstall]``.
+
+    Installing it never touches the running service, so it can be tried (and
+    removed) without bouncing Spotty Bunny.
+    """
+    err = print_err or _print_err
+    out = print_fn or print
+    action = rest[0] if rest else "status"
+    if len(rest) > 1 or action not in {"status", "install", "uninstall"}:
+        err(LINKS_USAGE)
+        return 2
+    if not _is_darwin(platform):
+        err(NOT_MACOS_MESSAGE)
+        return 1
+    root = home if home is not None else Path.home()
+    binary = program if program is not None else spotty_bunny_program()
+    if action == "status":
+        for line in _link_handler_lines(binary, home=root, default_id=link_default_id):
+            out(line)
+        return 0
+    if action == "uninstall":
+        try:
+            removed = uninstall_handler_app(home=root, run=link_run)
+        except OSError as exc:
+            err(f"{COMMAND_NAME}: could not remove the link handler app: {exc}")
+            return 1
+        err(
+            f"{COMMAND_NAME}: removed the link handler app"
+            if removed
+            else f"{COMMAND_NAME}: the link handler app is not installed"
+        )
+        return 0
+    return 0 if _sync_link_handler(binary, home=root, err=err, run=link_run) else 1
 
 
 def hotkey_command(rest: Sequence[str] = ()) -> int:
@@ -648,6 +718,7 @@ def status_agent(
     print_fn: Callable[[str], None] | None = None,
     probe_tcc: TccFn | None = None,
     program: Path | None = None,
+    link_default_id: Callable[[], str | None] | None = None,
 ) -> int:
     """Print agent, process, log, version, and TCC state. Exit 0 if healthy."""
     err = print_err or _print_err
@@ -711,6 +782,8 @@ def status_agent(
     out(f"version: {build_version()}")
     out(f"accessibility: {accessibility}")
     out(f"input_monitoring: {input_monitoring}")
+    for line in _link_handler_lines(binary, home=root, default_id=link_default_id):
+        out(line)
     health = read_spotty_bunny_health()
     if health is None:
         out("tap: unknown")
@@ -737,6 +810,7 @@ def uninstall_agent(
     home: Path | None = None,
     launchctl: LaunchctlFn | None = None,
     pid_dir: Path | None = None,
+    link_run: RunFn | None = None,
     platform: str | None = None,
     print_err: Callable[[str], None] | None = None,
 ) -> int:
@@ -754,6 +828,11 @@ def uninstall_agent(
         _bootout_agent(launchctl=launchctl)
     stop_spotty_bunny(pid_dir=pid_dir)
     clear_spotty_bunny_pid(pid_dir=pid_dir)
+    try:
+        if uninstall_handler_app(home=root, run=link_run):
+            err(f"{COMMAND_NAME}: removed the link handler app")
+    except OSError as exc:
+        err(f"{COMMAND_NAME}: could not remove the link handler app: {exc}")
     err(f"{COMMAND_NAME}: uninstalled LaunchAgent {AGENT_LABEL}")
     return 0
 
@@ -762,6 +841,7 @@ def upgrade_agent(
     *,
     home: Path | None = None,
     launchctl: LaunchctlFn | None = None,
+    link_run: RunFn | None = None,
     open_settings: OpenSettingsFn | None = None,
     pid_dir: Path | None = None,
     platform: str | None = None,
@@ -829,6 +909,7 @@ def upgrade_agent(
     err(f"{COMMAND_NAME}: refreshed LaunchAgent {AGENT_LABEL}")
     err(f"{COMMAND_NAME}: binary {binary}")
     err(f"{COMMAND_NAME}: interpreter {interpreter_realpath(interpreter)}")
+    _sync_link_handler(binary, home=root, err=err, run=link_run)
     if skip_chord_confirm or _confirm_chord_works(
         plist,
         err=err,
@@ -841,6 +922,62 @@ def upgrade_agent(
     ):
         return 0
     return 1
+
+
+def _bunnify_beside(binary: Path | None) -> Path | None:
+    """The ``bunnify`` installed next to *binary* (both come from one package)."""
+    if binary is None:
+        return None
+    candidate = Path(binary).parent / "bunnify"
+    return candidate if candidate.is_file() else None
+
+
+def _link_handler_lines(
+    binary: Path | None,
+    *,
+    home: Path,
+    default_id: Callable[[], str | None] | None,
+) -> list[str]:
+    handler = handler_status(
+        bunnify=_bunnify_beside(binary), home=home, default_id=default_id
+    )
+    if not handler.installed:
+        return ["link_handler: not installed"]
+    state = "current" if handler.current else "stale (run upgrade)"
+    use = "default browser" if handler.is_default else "not the default browser"
+    return [f"link_handler: {handler.path} ({state}, {use})"]
+
+
+def _sync_link_handler(
+    binary: Path | None,
+    *,
+    home: Path,
+    err: Callable[[str], None],
+    run: RunFn | None,
+) -> bool:
+    """Install or refresh the link handler app. Never fails the caller's command.
+
+    Skipped quietly when no ``bunnify`` sits beside *binary*; a build failure is
+    a warning because the service itself does not depend on the app.
+    """
+    bunnify = _bunnify_beside(binary)
+    if bunnify is None:
+        return False
+    try:
+        path = install_handler_app(bunnify=bunnify, home=home, run=run)
+    except (LinkHandlerError, OSError) as exc:
+        err(f"{COMMAND_NAME}: warning: link handler app not installed: {exc}")
+        return False
+    err(f"{COMMAND_NAME}: link handler app {path}")
+    if not handler_status(bunnify=bunnify, home=home).is_default:
+        err(LINKS_DEFAULT_HINT)
+    try:
+        configured = load_default_browser() is not None
+    except BrowserLaunchError, ValueError:
+        configured = False
+    if not configured:
+        err(LINKS_NO_DEFAULT_WARNING)
+    return True
 
 
 def _bootstrap_agent(

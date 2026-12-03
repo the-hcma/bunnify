@@ -1,0 +1,186 @@
+"""Tests for the link handler app inside the Spotty Bunny lifecycle."""
+
+from __future__ import annotations
+
+import plistlib
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+from unittest import mock
+
+from django.test import SimpleTestCase
+
+from app.spotty_bunny_agent import (
+    LINKS_USAGE,
+    links_command,
+    run_agent_command,
+    status_agent,
+    uninstall_agent,
+)
+from app.url_handler_app import APP_NAME, BUNDLE_ID, handler_app_path
+
+
+class _Tools:
+    def __init__(self, *, fail: str | None = None) -> None:
+        self.calls: list[str] = []
+        self.fail = fail
+
+    def __call__(self, argv: Sequence[str]) -> tuple[int, str]:
+        tool = Path(argv[0]).name
+        self.calls.append(tool)
+        if tool == self.fail:
+            return 1, f"{tool} exploded"
+        if tool == "osacompile":
+            out = Path(argv[argv.index("-o") + 1])
+            (out / "Contents").mkdir(parents=True)
+            with (out / "Contents" / "Info.plist").open("wb") as handle:
+                plistlib.dump({"CFBundleName": "links"}, handle)
+        return 0, ""
+
+
+class _Case(SimpleTestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        self.program = bin_dir / "spotty-bunny"
+        self.program.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.bunnify = bin_dir / "bunnify"
+        self.bunnify.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.tools = _Tools()
+        self.err: list[str] = []
+        self.out: list[str] = []
+        patcher = mock.patch(
+            "app.spotty_bunny_agent.load_default_browser", return_value=object()
+        )
+        self.load_default = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def links(self, *rest: str, **kwargs: object) -> int:
+        return links_command(
+            rest,
+            home=self.home,
+            link_default_id=kwargs.pop("link_default_id", lambda: None),  # type: ignore[arg-type]
+            link_run=self.tools,
+            platform="darwin",
+            print_err=self.err.append,
+            print_fn=self.out.append,
+            program=self.program,
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    @property
+    def app(self) -> Path:
+        return handler_app_path(home=self.home)
+
+
+class LinksCommandTests(_Case):
+    def test_install_builds_the_app_and_explains_the_manual_step(self) -> None:
+        self.assertEqual(self.links("install"), 0)
+        self.assertEqual(self.tools.calls, ["osacompile", "codesign", "lsregister"])
+        self.assertEqual(self.app, self.home / "Applications" / APP_NAME)
+        self.assertTrue(any("Default web browser" in line for line in self.err))
+
+    def test_no_hint_once_it_is_the_default(self) -> None:
+        with mock.patch("app.spotty_bunny_agent.handler_status") as status:
+            status.return_value.is_default = True
+            status.return_value.installed = True
+            self.assertEqual(self.links("install"), 0)
+        self.assertFalse(any("Default web browser" in line for line in self.err))
+
+    def test_a_missing_default_browser_is_called_out(self) -> None:
+        self.load_default.return_value = None
+        self.links("install")
+        self.assertTrue(any("no default_browser" in line for line in self.err))
+
+    def test_a_build_failure_is_reported_and_fails_the_command(self) -> None:
+        self.tools.fail = "osacompile"
+        self.assertEqual(self.links("install"), 1)
+        self.assertTrue(any("osacompile exploded" in line for line in self.err))
+
+    def test_install_without_a_bunnify_beside_the_service_fails(self) -> None:
+        self.bunnify.unlink()
+        self.assertEqual(self.links("install"), 1)
+        self.assertEqual(self.tools.calls, [])
+
+    def test_status_defaults_and_reports_each_state(self) -> None:
+        self.assertEqual(self.links(), 0)
+        self.assertEqual(self.out, ["link_handler: not installed"])
+        self.links("install")
+        self.out.clear()
+        self.links("status")
+        self.assertIn("current, not the default browser", self.out[0])
+        self.out.clear()
+        self.links("status", link_default_id=lambda: BUNDLE_ID)
+        self.assertIn("current, default browser", self.out[0])
+
+    def test_uninstall_removes_it_and_is_quiet_when_absent(self) -> None:
+        self.links("install")
+        self.assertEqual(self.links("uninstall"), 0)
+        self.assertFalse(self.app.exists())
+        self.err.clear()
+        self.assertEqual(self.links("uninstall"), 0)
+        self.assertIn("not installed", self.err[0])
+
+    def test_bad_usage_and_other_platforms(self) -> None:
+        self.assertEqual(self.links("bogus"), 2)
+        self.assertEqual(self.links("install", "extra"), 2)
+        self.assertIn(LINKS_USAGE, self.err)
+        self.assertEqual(
+            links_command(["install"], platform="linux", print_err=self.err.append),
+            1,
+        )
+
+    def test_it_is_reachable_through_the_agent_dispatcher(self) -> None:
+        code = run_agent_command(
+            "links",
+            ["status"],
+            home=self.home,
+            link_default_id=lambda: None,
+            platform="darwin",
+            print_fn=self.out.append,
+            program=self.program,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.out, ["link_handler: not installed"])
+
+
+class LifecycleTests(_Case):
+    def test_uninstall_removes_the_handler_app_too(self) -> None:
+        self.links("install")
+        code = uninstall_agent(
+            home=self.home,
+            launchctl=lambda *a, **k: mock.Mock(returncode=1, stdout="", stderr=""),
+            link_run=self.tools,
+            pid_dir=self.home / "pids",
+            platform="darwin",
+            print_err=self.err.append,
+        )
+        self.assertEqual(code, 0)
+        self.assertFalse(self.app.exists())
+        self.assertTrue(any("removed the link handler app" in m for m in self.err))
+
+    def test_status_includes_the_handler_line(self) -> None:
+        self.links("install")
+        with (
+            mock.patch(
+                "app.spotty_bunny_agent.spotty_bunny_is_running", return_value=False
+            ),
+            mock.patch(
+                "app.spotty_bunny_agent.read_spotty_bunny_health", return_value=None
+            ),
+        ):
+            status_agent(
+                home=self.home,
+                launchctl=lambda *a, **k: mock.Mock(returncode=1, stdout="", stderr=""),
+                link_default_id=lambda: None,
+                pid_dir=self.home / "pids",
+                platform="darwin",
+                print_err=self.err.append,
+                print_fn=self.out.append,
+                probe_tcc=lambda interpreter: None,
+                program=self.program,
+            )
+        self.assertTrue(any(line.startswith("link_handler: ") for line in self.out))

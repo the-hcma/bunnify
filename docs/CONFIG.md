@@ -211,6 +211,20 @@ bunnify route --dry-run https://github.com/brk-tech-labs/engage   # prints the U
 
 There is deliberately no fallback to the system default browser: the command is meant to be what a system-wide "default browser" hands links to, and asking the system which browser is the default would then ask bunnify itself. A link that needs the default browser, because no rule matches and no default is set, or because the rule and the default name only a profile, is refused with an error that says what to set, and nothing opens. Malformed rules (an unknown key, a `match` with a scheme, a `browser` other than `edge` or `chrome`) are errors too, naming the rule's position.
 
+### macOS: routing every clicked link (the Bunnify Links app)
+
+`bunnify route` only runs when something calls it. On macOS, `spotty-bunny install` and `spotty-bunny upgrade` also build a small app, `~/Applications/Bunnify Links.app`, that claims `http` and `https` links and runs `bunnify route <url>` for each one. It is a stand-in because macOS picks the default browser by app bundle, and Spotty Bunny itself runs inside Homebrew's `Python.app`, which cannot be one. `spotty-bunny uninstall` removes it, and `spotty-bunny status` has a `link_handler:` line.
+
+macOS does not let a script change the default browser, so the last step is yours: **System Settings → Desktop & Dock → Default web browser → Bunnify Links**. After that, links clicked in other apps go through your `url_rules`.
+
+```bash
+spotty-bunny links status      # installed? current? the default browser?
+spotty-bunny links install     # build, sign and register it without restarting the service
+spotty-bunny links uninstall
+```
+
+Set a `default_browser` first (`bunnify browsers default`): routing never asks the system for its default, so a link that no rule matches and has no default to fall back on opens nothing, and the app shows a notification saying why. To go back, choose your usual browser in System Settings again.
+
 ### macOS: reading profile names from Spotty Bunny
 
 Resolving a profile name means reading the browser's `Local State` file, which macOS protects as another app's data. A terminal you have granted access can read it, but Spotty Bunny runs under launchd and needs its own grant, or a profile shortcut fails with `Cannot read browser profiles … Operation not permitted`.
