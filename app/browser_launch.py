@@ -427,7 +427,10 @@ def save_profile_cache(
     except OSError:
         pass
     finally:
-        scratch.unlink(missing_ok=True)
+        try:
+            scratch.unlink(missing_ok=True)
+        except OSError:
+            pass  # best effort, like the write itself
 
 
 def load_profile_cache(cache_path: Path, user_data: Path) -> dict[str, str] | None:
@@ -576,11 +579,13 @@ def plan_launch(
                 raise
             # The list is what a terminal remembered, not what exists now: the
             # profile may simply be newer than the last refresh.
+            remembered = ", ".join(f'"{n}"' for n in sorted(known.values())) or "none"
             raise BrowserProfileNotFoundError(
                 f'{_DISPLAY_NAMES[app]} has no profile named "{spec.profile}" in '
                 "the list remembered from the last terminal run (macOS blocks "
-                "reading it from here). If the profile is new or was renamed, "
-                "run `spotty-bunny links install` from a terminal to refresh it."
+                f"reading it from here). Remembered profiles: {remembered}. If "
+                "the profile is new or was renamed, run `spotty-bunny links "
+                "install` from a terminal to refresh it."
             ) from exc
 
     if platform == "darwin":

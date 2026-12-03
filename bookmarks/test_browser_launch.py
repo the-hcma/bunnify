@@ -659,6 +659,15 @@ class ProfileCacheTests(SimpleTestCase):
         _profiles_for_launch(self.user_data, self.cache)
         self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
 
+    def test_a_failed_save_never_raises(self) -> None:
+        blocker = self.root / "blocker"
+        blocker.write_text("a file, not a directory", encoding="utf-8")
+        # The cache directory's parent is a file: neither the write nor the
+        # scratch-file cleanup can work, and neither may raise.
+        save_profile_cache(blocker / "sub" / "cache.json", self.user_data, {"a": "b"})
+        with patch.object(Path, "unlink", side_effect=PermissionError("nope")):
+            save_profile_cache(self.cache, self.user_data, {"Profile 1": "Commons"})
+
     def test_saves_for_different_browsers_do_not_overwrite_each_other(self) -> None:
         other = self.root / "chrome"
         (other / "Default").mkdir(parents=True)
@@ -686,6 +695,7 @@ class ProfileCacheTests(SimpleTestCase):
         message = str(ctx.exception)
         self.assertIn("remembered from the last terminal run", message)
         self.assertIn("links install", message)
+        self.assertIn('Remembered profiles: "Commons"', message)
         self.assertNotIn("create or rename", message)
 
     def test_a_missing_name_on_a_live_list_keeps_the_usual_message(self) -> None:
