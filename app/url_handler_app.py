@@ -338,7 +338,13 @@ def _require_route_support(runner: RunFn, bunnify: Path) -> None:
     ``route`` itself on an older release would run an ordinary shortcut (start
     the server, save preferences, open a user-defined ``route`` shortcut).
     """
-    _code, output = runner([str(bunnify), "--help"])
+    code, output = runner([str(bunnify), "--help"])
+    if code != 0:
+        raise LinkHandlerError(
+            f"Could not check that {bunnify} supports `bunnify route`: `--help` "
+            f"exited with {code}. The existing link handler app, if any, was left "
+            "unchanged."
+        )
     if ROUTE_HELP_MARKER not in output:
         raise LinkHandlerError(
             f"{bunnify} does not support `bunnify route` yet (its --help does not "

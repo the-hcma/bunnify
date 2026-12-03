@@ -35,12 +35,15 @@ class _FakeTools:
         self.calls: list[tuple[str, ...]] = []
         self.fail = fail
         self.probes: list[tuple[str, ...]] = []
+        self.probe_exit = 0
         self.route_supported = True
         self.script = ""
 
     def __call__(self, argv: Sequence[str]) -> tuple[int, str]:
         if argv[-1] == "--help":  # the support probe, not one of the build tools
             self.probes.append(tuple(argv))
+            if self.probe_exit:
+                return self.probe_exit, "Traceback ... failed running `bunnify route`"
             if self.route_supported:
                 return 0, "Usage: bunnify [OPTIONS]\n  bunnify route <url>"
             return 0, "Usage: bunnify [OPTIONS] [SHORTCUT_ARGS]..."
@@ -269,6 +272,18 @@ class InstallTests(_HomeCase):
         self.assertIn("does not support `bunnify route`", message)
         self.assertIn("left unchanged", message)
         self.assertEqual(self.tools.calls, [])  # not even osacompile ran
+        self.assertTrue((target / "keep").exists())
+
+    def test_a_failing_probe_is_refused_even_if_its_output_names_route(self) -> None:
+        target = self.install()
+        (target / "keep").write_text("working", encoding="utf-8")
+        self.tools.calls.clear()
+        self.tools.probe_exit = 1
+        with self.assertRaises(LinkHandlerError) as ctx:
+            self.install()
+        self.assertIn("exited with 1", str(ctx.exception))
+        self.assertIn("left unchanged", str(ctx.exception))
+        self.assertEqual(self.tools.calls, [])
         self.assertTrue((target / "keep").exists())
 
     def test_it_refuses_other_platforms_and_a_missing_bunnify(self) -> None:
