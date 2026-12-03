@@ -1,11 +1,6 @@
 # ⚡ Quick reference
 
-Assumes `pipx install bunnify`, `pipx ensurepath` (so `~/.local/bin` is on
-`PATH`), bookmarks at `~/.config/bunnify/bookmarks.json` (install via
-`bunnify setup` or from `bunnify.json.example`), and a completed
-`bunnify setup`. Prefer **local** mode on a laptop; use **remote** for a
-home-server install. Your base URL is in `~/.config/bunnify/config.toml` as
-`base_url` — Chrome must use the same URL.
+Assumes `pipx install bunnify`, `pipx ensurepath` (so `~/.local/bin` is on `PATH`), bookmarks at `~/.config/bunnify/bookmarks.json` (install via `bunnify setup` or from `bunnify.json.example`), and a completed `bunnify setup`. Prefer **local** mode on a laptop; use **remote** for a home-server install. Your base URL is in `~/.config/bunnify/config.toml` as `base_url` — Chrome must use the same URL.
 
 ## Bookmarks file
 
@@ -32,10 +27,13 @@ bunnify pr the-hcma/bunnify 272 # parameterized shortcut (repo + PR number)
 bunnify --fzf                   # fuzzy-pick a shortcut (requires fzf on PATH)
 bunnify --print-url gh          # print resolved URL instead of opening browser
 bunnify --list-keys             # list keys from the running server
+bunnify route <url>             # open a plain link in the browser/profile your url_rules pick
+bunnify route --dry-run <url>   # show which browser/profile would be used
 bunnify spotty-bunny            # macOS/Windows search box (foreground)
 bunnify spotty-bunny --verbose  # DEBUG logs on stderr and log file
 bunnify spotty-bunny install    # login LaunchAgent (TCC + KeepAlive)
-bunnify spotty-bunny status     # process, launchd, logs, TCC
+bunnify spotty-bunny status     # process, launchd, logs, TCC, link handler app
+bunnify spotty-bunny links      # macOS: the Bunnify Links app (status|install|uninstall)
 bunnify spotty-bunny upgrade    # manual Spotty plist bounce (optional on macOS)
 bunnify spotty-bunny uninstall
 ```
@@ -52,10 +50,9 @@ bunnify spotty-bunny uninstall
 spotty-bunny                     # foreground (debug)
 ```
 
-Left-click the bunny for About (bookmarks file, GitHub repo if that file is in
-a GitHub checkout, local vs remote server + URL, update available). Right-click
-for **Quit**, **Uninstall**, and **Upgrade** (Upgrade only when PyPI is newer).
-An up-arrow badge on the bunny means this install is behind PyPI.
+`spotty-bunny install` also builds the **Bunnify Links** app, which sends links clicked in other apps to the browser profile your `url_rules` pick: choose it under System Settings → Desktop & Dock → Default web browser, and see [docs/CONFIG.md](docs/CONFIG.md#macos-routing-every-clicked-link-the-bunnify-links-app).
+
+Left-click the bunny for About (bookmarks file, GitHub repo if that file is in a GitHub checkout, local vs remote server + URL, update available). Right-click for **Quit**, **Uninstall**, and **Upgrade** (Upgrade only when PyPI is newer). An up-arrow badge on the bunny means this install is behind PyPI.
 
 Details: [docs/LOCAL.md](docs/LOCAL.md)
 
@@ -74,9 +71,7 @@ bunnify-server --stop --pid-dir ~/.local/share/bunnify/run
 curl -sf "$(grep '^base_url' ~/.config/bunnify/config.toml | sed -E 's/^base_url = "(.*)"$/\1/')/health"
 ```
 
-On macOS, **local** `bunnify setup` installs the server LaunchAgent; Linux and
-manual installs use the managed `--pid-dir` path above. Details:
-[docs/LOCAL.md](docs/LOCAL.md).
+On macOS, **local** `bunnify setup` installs the server LaunchAgent; Linux and manual installs use the managed `--pid-dir` path above. Details: [docs/LOCAL.md](docs/LOCAL.md).
 
 Development checkout: prefix with `./scripts/` (e.g. `./scripts/bunnify-server`).
 
@@ -110,5 +105,4 @@ More: [docs/CONFIG.md](docs/CONFIG.md), [docs/LOCAL.md](docs/LOCAL.md)
 
 ## Linux service host
 
-Run `setup-service` from a [repository-helpers](https://github.com/the-hcma/repository-helpers)
-clone (see [docs/SYSTEMD.md](docs/SYSTEMD.md)).
+Run `setup-service` from a [repository-helpers](https://github.com/the-hcma/repository-helpers) clone (see [docs/SYSTEMD.md](docs/SYSTEMD.md)).

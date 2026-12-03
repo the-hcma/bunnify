@@ -90,8 +90,9 @@ bunnify setup                      # local server LaunchAgent + /health (interac
 
 spotty-bunny                     # foreground overlay
 bunnify spotty-bunny             # same (reserved CLI token)
-bunnify spotty-bunny install     # LaunchAgent (KeepAlive + RunAtLoad)
+bunnify spotty-bunny install     # LaunchAgent (KeepAlive + RunAtLoad), and the Bunnify Links app
 bunnify spotty-bunny status
+bunnify spotty-bunny links status    # the Bunnify Links app that routes clicked links
 
 # development checkout (the wrapper runs `uv run`)
 ./scripts/spotty-bunny

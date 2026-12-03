@@ -11,7 +11,9 @@ _bunnify_completion() {
     local cur
     local pending_option
     local expecting_option_value
+    local first_positional
     local first_positional_seen
+    local -a sub_words
     local i
     local reply
     local word
@@ -19,15 +21,21 @@ _bunnify_completion() {
     local -a options
     local -a color_values
     local -a edit_mode_values
+    local -a links_actions
+    local -a spotty_bunny_commands
     local keys
     local selected
     cur="${COMP_WORDS[COMP_CWORD]}"
     pending_option=""
     expecting_option_value=false
+    first_positional=""
     first_positional_seen=false
+    sub_words=()
     list_keys_cmd=(bunnify --list-keys)
     color_values=(auto always never)
     edit_mode_values=(emacs vim)
+    links_actions=(install status uninstall)
+    spotty_bunny_commands=(doctor hotkey install links status uninstall upgrade)
 
     if [[ "${cur}" == -* ]]; then
         options=(--base-url --complete-param --list-keys --list-usage --fzf --prefix --query --print-url --dry-run --color --edit-mode --env-file --help)
@@ -41,6 +49,11 @@ _bunnify_completion() {
     for ((i = 1; i < COMP_CWORD; i++)); do
         word="${COMP_WORDS[i]}"
         if [[ "${expecting_option_value}" == true ]]; then
+            # Bash's default word breaks split `--opt=value` into `--opt`, `=` and
+            # `value`; the `=` is not the value, so keep waiting for it.
+            if [[ "${word}" == "=" ]]; then
+                continue
+            fi
             if [[ "${pending_option}" == "--base-url" ]]; then
                 list_keys_cmd+=(--base-url "${word}")
             elif [[ "${pending_option}" == "--env-file" ]]; then
@@ -67,10 +80,16 @@ _bunnify_completion() {
                 pending_option=""
                 ;;
             *)
-                first_positional_seen=true
+                if [[ "${first_positional_seen}" == false ]]; then
+                    first_positional_seen=true
+                    first_positional="${word}"
+                elif [[ "${first_positional}" == "spotty-bunny" ]]; then
+                    sub_words+=("${word}")
+                fi
                 ;;
         esac
-        if [[ "${first_positional_seen}" == true ]]; then
+        # Any first word but `spotty-bunny` takes free-form arguments.
+        if [[ "${first_positional_seen}" == true && "${first_positional}" != "spotty-bunny" ]]; then
             return 0
         fi
     done
@@ -102,6 +121,22 @@ _bunnify_completion() {
                 return 0
                 ;;
         esac
+    fi
+
+    # `bunnify spotty-bunny [options] <subcommand> [links <action>]`: global options
+    # may sit anywhere, so complete from the positional words collected above.
+    if [[ "${first_positional_seen}" == true ]]; then
+        COMPREPLY=()
+        if [[ "${#sub_words[@]}" -eq 0 ]]; then
+            while IFS= read -r reply; do
+                COMPREPLY+=("${reply}")
+            done < <(compgen -W "${spotty_bunny_commands[*]}" -- "${cur}")
+        elif [[ "${#sub_words[@]}" -eq 1 && "${sub_words[0]}" == "links" ]]; then
+            while IFS= read -r reply; do
+                COMPREPLY+=("${reply}")
+            done < <(compgen -W "${links_actions[*]}" -- "${cur}")
+        fi
+        return 0
     fi
 
     # Detach stdin so resolve_base_url does not prompt (and persist) during Tab

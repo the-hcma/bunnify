@@ -489,6 +489,14 @@ def _format_install_summary(state: InstallState) -> list[str]:
     return lines
 
 
+_LINK_ROUTING_LINES = (
+    "   Link routing (optional): install also builds the Bunnify Links app, which",
+    "   sends clicked links to the browser profile your url_rules pick:",
+    "     bunnify spotty-bunny links status   # then choose Bunnify Links as the",
+    "     # default web browser in System Settings (see docs/CONFIG.md, url_rules)",
+)
+
+
 def _format_spotty_bunny_section(state: InstallState, step: int) -> list[str]:
     if state.macos_extra and state.spotty_agent_installed:
         return [
@@ -497,6 +505,7 @@ def _format_spotty_bunny_section(state: InstallState, step: int) -> list[str]:
             "     bunnify upgrade && bunnify spotty-bunny upgrade",
             "     # (`bunnify upgrade` also refreshes both LaunchAgents)",
             "     bunnify spotty-bunny uninstall",
+            *_LINK_ROUTING_LINES,
             "   Guide: https://github.com/the-hcma/bunnify/blob/main/docs/LOCAL.md",
             "",
         ]
@@ -505,6 +514,7 @@ def _format_spotty_bunny_section(state: InstallState, step: int) -> list[str]:
             f"{step}. macOS Spotty Bunny (optional search box):",
             "     bunnify spotty-bunny install    # LaunchAgent + chord test",
             "     bunnify spotty-bunny status",
+            *_LINK_ROUTING_LINES,
             "   Guide: https://github.com/the-hcma/bunnify/blob/main/docs/LOCAL.md",
             "",
         ]
@@ -513,6 +523,7 @@ def _format_spotty_bunny_section(state: InstallState, step: int) -> list[str]:
         "     bunnify onboard                 # offers macOS deps + install",
         "     pipx install --force 'bunnify[macos]'",
         "     bunnify spotty-bunny install",
+        *_LINK_ROUTING_LINES,
         "   Guide: https://github.com/the-hcma/bunnify/blob/main/docs/LOCAL.md",
         "",
     ]

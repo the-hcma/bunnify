@@ -227,6 +227,8 @@ The app has no Full Disk Access, so it cannot read the browser's profile list it
 
 Because macOS hands HTML files to the default browser too, double-clicking a local `.html` file while Bunnify Links is the default shows a notification instead of opening it; open such files from your browser's File menu. The app also carries the `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `BUNNIFY_DATA_DIR` and `BUNNIFY_HOST` values that were set when it was installed, so it reads the same config and data as a terminal; reinstall it (`spotty-bunny links install`) after changing them. Errors the app hits are appended to `~/Library/Logs/bunnify-links.log`.
 
+The installer first checks, with a `--help` that runs nothing, that the `bunnify` it bakes in supports `route`, and refuses, leaving any existing app unchanged, when it doesn't, for example a release older than the one that added it, because the app would then be the default browser and every click would fail.
+
 Set a `default_browser` first (`bunnify browsers default`): routing never asks the system for its default, so a link that no rule matches and has no default to fall back on opens nothing, and the app shows a notification saying why. To go back, choose your usual browser in System Settings again.
 
 ### macOS: reading profile names from Spotty Bunny

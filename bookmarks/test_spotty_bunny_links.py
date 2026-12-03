@@ -25,8 +25,13 @@ class _Tools:
     def __init__(self, *, fail: str | None = None) -> None:
         self.calls: list[str] = []
         self.fail = fail
+        self.route_supported = True
 
     def __call__(self, argv: Sequence[str]) -> tuple[int, str]:
+        if argv[-1] == "--help":  # does this bunnify support routing?
+            if self.route_supported:
+                return 0, "Usage: bunnify [OPTIONS]\n  bunnify route <url>"
+            return 0, "Usage: bunnify [OPTIONS] [SHORTCUT_ARGS]..."
         tool = Path(argv[0]).name
         self.calls.append(tool)
         if tool == self.fail:
@@ -105,6 +110,16 @@ class LinksCommandTests(_Case):
         self.tools.fail = "osacompile"
         self.assertEqual(self.links("install"), 1)
         self.assertTrue(any("osacompile exploded" in line for line in self.err))
+
+    def test_an_old_bunnify_without_route_is_refused_and_nothing_changes(self) -> None:
+        self.links("install")
+        self.tools.calls.clear()
+        self.err.clear()
+        self.tools.route_supported = False
+        self.assertEqual(self.links("install"), 1)
+        self.assertTrue(any("does not support `bunnify route`" in m for m in self.err))
+        self.assertEqual(self.tools.calls, [])
+        self.assertTrue(self.app.exists())
 
     def test_install_without_a_bunnify_beside_the_service_fails(self) -> None:
         self.bunnify.unlink()
@@ -227,6 +242,12 @@ class InstallUpgradeTests(_Case):
         self.assertEqual(self.run_lifecycle("install"), 0)
         self.assertFalse(self.app.exists())
         self.assertTrue(any("link handler app not installed" in m for m in self.err))
+
+    def test_an_old_bunnify_is_a_warning_not_a_failed_install(self) -> None:
+        self.tools.route_supported = False
+        self.assertEqual(self.run_lifecycle("install"), 0)
+        self.assertFalse(self.app.exists())
+        self.assertTrue(any("does not support `bunnify route`" in m for m in self.err))
 
     def test_no_bunnify_beside_the_service_skips_the_app_quietly(self) -> None:
         self.bunnify.unlink()
