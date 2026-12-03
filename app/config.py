@@ -10,7 +10,7 @@ import stat
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -419,6 +419,67 @@ def read_scoped_config_values(
             name, table = found
             this_host = {key: _clean(table.get(key)) for key in keys}
     return ScopedValues(everywhere=everywhere, this_host=this_host, host=name)
+
+
+@dataclass(frozen=True)
+class ScopedTables:
+    """An array of tables (``[[key]]``) for all hosts and for this host."""
+
+    everywhere: list[Mapping[str, object]]
+    this_host: list[Mapping[str, object]] | None
+    """``None`` when this host's own table does not set the key at all."""
+
+
+def _tables_from(
+    value: object, where: str, path: Path
+) -> list[Mapping[str, object]] | None:
+    """*value* as a list of tables, or ``None`` when the key is absent."""
+    if value is None:
+        return None
+    if isinstance(value, str | bytes) or not isinstance(value, Sequence):
+        raise ConfigParseError(
+            f"{path}: `{where}` must be an array of tables ([[{where}]])"
+        )
+    tables: list[Mapping[str, object]] = []
+    for entry in value:
+        if not isinstance(entry, Mapping):
+            raise ConfigParseError(
+                f"{path}: `{where}` must be an array of tables ([[{where}]])"
+            )
+        tables.append(entry)
+    return tables
+
+
+def read_scoped_config_tables(
+    key: str,
+    *,
+    env_path: Path | None = None,
+    environ: dict[str, str] | None = None,
+    host: str | None = None,
+) -> ScopedTables:
+    """Read the array of tables *key* for all hosts and for this host.
+
+    Like :func:`read_scoped_config_values`, one read of the file serves both
+    scopes, and the machine's name is only looked up when the file has a
+    ``[hosts]`` table. A value that is not an array of tables raises
+    :class:`ConfigParseError` rather than being read as "not set".
+    """
+    env = environ if environ is not None else os.environ
+    path = env_path if env_path is not None else env_file_path(environ=env)
+    document = read_toml_document(path)
+    everywhere = _tables_from(document.get(key), key, path) or []
+    this_host: list[Mapping[str, object]] | None = None
+    _require_hosts_table(document, path)
+    if isinstance(document.get(HOSTS_TABLE), Mapping):
+        found = _find_host_table(
+            document, host if host is not None else current_host(environ=env), path
+        )
+        if found is not None:
+            name, table = found
+            this_host = _tables_from(
+                table.get(key), f"{HOSTS_TABLE}.{name}.{key}", path
+            )
+    return ScopedTables(everywhere=everywhere, this_host=this_host)
 
 
 def _require_hosts_table(document: tomlkit.TOMLDocument, path: Path) -> None:

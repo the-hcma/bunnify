@@ -2543,6 +2543,12 @@ def main(
       bunnify browsers default global   # every host
 
     \b
+    Open a link in the browser/profile your `url_rules` in config.toml pick
+    (`route` is a reserved shortcut name):
+      bunnify route https://github.com/brk-tech-labs/engage
+      bunnify route --dry-run https://github.com/brk-tech-labs/engage
+
+    \b
     Diagnose a dead Spotty Bunny hotkey and get the exact System Settings
     fix (`doctor` is a reserved shortcut name):
       bunnify doctor
@@ -2611,6 +2617,19 @@ def main(
                 prompt_fn=prompt_fn,
                 theme=theme,
                 interactive=sys.stdin.isatty() and sys.stdout.isatty(),
+            )
+        )
+
+    if shortcut_args and shortcut_args[0] == "route":
+        from app.url_router import run_route
+
+        raise SystemExit(
+            run_route(
+                list(shortcut_args[1:]),
+                env_path=env_file,
+                dry_run=print_url or dry_run,
+                print_fn=click.echo,
+                theme=theme,
             )
         )
 
