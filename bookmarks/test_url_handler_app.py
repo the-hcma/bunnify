@@ -34,9 +34,16 @@ class _FakeTools:
     def __init__(self, *, fail: str | None = None) -> None:
         self.calls: list[tuple[str, ...]] = []
         self.fail = fail
+        self.probes: list[tuple[str, ...]] = []
+        self.route_supported = True
         self.script = ""
 
     def __call__(self, argv: Sequence[str]) -> tuple[int, str]:
+        if argv[-1] == "route":  # the support probe, not one of the build tools
+            self.probes.append(tuple(argv))
+            if self.route_supported:
+                return 2, "usage: bunnify route [--dry-run] <url>"
+            return 1, "error: Unknown shortcut: route"
         self.calls.append(tuple(argv))
         tool = Path(argv[0]).name
         if tool == self.fail:
@@ -243,6 +250,24 @@ class InstallTests(_HomeCase):
                 with self.assertRaises(LinkHandlerError) as ctx:
                     self.install()
                 self.assertIn(f"Could not {word}", str(ctx.exception))
+
+    def test_it_probes_the_bunnify_it_is_about_to_bake_in(self) -> None:
+        self.install()
+        self.assertEqual(self.tools.probes, [(str(self.bunnify), "route")])
+
+    def test_a_bunnify_without_route_is_refused_before_anything_changes(self) -> None:
+        target = self.install()
+        (target / "keep").write_text("working", encoding="utf-8")
+        self.tools.calls.clear()
+        self.tools.route_supported = False
+        with self.assertRaises(LinkHandlerError) as ctx:
+            self.install()
+        message = str(ctx.exception)
+        self.assertIn("does not support `bunnify route`", message)
+        self.assertIn("Unknown shortcut: route", message)
+        self.assertIn("Nothing was changed", message)
+        self.assertEqual(self.tools.calls, [])  # not even osacompile ran
+        self.assertTrue((target / "keep").exists())
 
     def test_it_refuses_other_platforms_and_a_missing_bunnify(self) -> None:
         with self.assertRaises(LinkHandlerError):

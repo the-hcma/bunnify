@@ -532,6 +532,60 @@ def launchd_path_for_home(home: Path) -> str:
     return f"{local_bin}:{LAUNCHD_PATH}"
 
 
+def links_command(
+    rest: Sequence[str] = (),
+    *,
+    home: Path | None = None,
+    link_default_id: Callable[[], str | None] | None = None,
+    link_run: RunFn | None = None,
+    platform: str | None = None,
+    print_err: Callable[[str], None] | None = None,
+    print_fn: Callable[[str], None] | None = None,
+    program: Path | None = None,
+) -> int:
+    """Manage only the link handler app: ``links [status|install|uninstall]``.
+
+    Installing it never touches the running service, so it can be tried (and
+    removed) without bouncing Spotty Bunny.
+    """
+    err = print_err or _print_err
+    out = print_fn or print
+    action = rest[0] if rest else "status"
+    if len(rest) > 1 or action not in {"status", "install", "uninstall"}:
+        err(LINKS_USAGE)
+        return 2
+    if not _is_darwin(platform):
+        err(NOT_MACOS_MESSAGE)
+        return 1
+    root = home if home is not None else Path.home()
+    binary = program if program is not None else spotty_bunny_program()
+    if action == "status":
+        for line in _link_handler_lines(binary, home=root, default_id=link_default_id):
+            out(line)
+        return 0
+    if action == "uninstall":
+        try:
+            removed = uninstall_handler_app(home=root, run=link_run)
+        except OSError as exc:
+            err(f"{COMMAND_NAME}: could not remove the link handler app: {exc}")
+            return 1
+        err(
+            f"{COMMAND_NAME}: removed the link handler app"
+            if removed
+            else f"{COMMAND_NAME}: the link handler app is not installed"
+        )
+        return 0
+    synced = _sync_link_handler(
+        binary,
+        home=root,
+        err=err,
+        run=link_run,
+        default_id=link_default_id,
+        explicit=True,
+    )
+    return 0 if synced else 1
+
+
 def refresh_agent_plist(
     *,
     home: Path | None = None,
@@ -594,60 +648,6 @@ def run_agent_command(
         return upgrade_agent(**kwargs)
     print(UNKNOWN_COMMAND_MESSAGE.format(command=command), file=sys.stderr)
     return 2
-
-
-def links_command(
-    rest: Sequence[str] = (),
-    *,
-    home: Path | None = None,
-    link_default_id: Callable[[], str | None] | None = None,
-    link_run: RunFn | None = None,
-    platform: str | None = None,
-    print_err: Callable[[str], None] | None = None,
-    print_fn: Callable[[str], None] | None = None,
-    program: Path | None = None,
-) -> int:
-    """Manage only the link handler app: ``links [status|install|uninstall]``.
-
-    Installing it never touches the running service, so it can be tried (and
-    removed) without bouncing Spotty Bunny.
-    """
-    err = print_err or _print_err
-    out = print_fn or print
-    action = rest[0] if rest else "status"
-    if len(rest) > 1 or action not in {"status", "install", "uninstall"}:
-        err(LINKS_USAGE)
-        return 2
-    if not _is_darwin(platform):
-        err(NOT_MACOS_MESSAGE)
-        return 1
-    root = home if home is not None else Path.home()
-    binary = program if program is not None else spotty_bunny_program()
-    if action == "status":
-        for line in _link_handler_lines(binary, home=root, default_id=link_default_id):
-            out(line)
-        return 0
-    if action == "uninstall":
-        try:
-            removed = uninstall_handler_app(home=root, run=link_run)
-        except OSError as exc:
-            err(f"{COMMAND_NAME}: could not remove the link handler app: {exc}")
-            return 1
-        err(
-            f"{COMMAND_NAME}: removed the link handler app"
-            if removed
-            else f"{COMMAND_NAME}: the link handler app is not installed"
-        )
-        return 0
-    synced = _sync_link_handler(
-        binary,
-        home=root,
-        err=err,
-        run=link_run,
-        default_id=link_default_id,
-        explicit=True,
-    )
-    return 0 if synced else 1
 
 
 def hotkey_command(rest: Sequence[str] = ()) -> int:

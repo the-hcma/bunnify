@@ -81,6 +81,9 @@ spotty_bunny_hotkey = "auto"
 # the default browser/profile above. The system default browser is never
 # used, so one of the two must name a browser. A machine's own
 # [[hosts.<name>.url_rules]] list replaces this list as a whole.
+# On macOS, `spotty-bunny install` also builds the "Bunnify Links" app: choose it
+# as the default web browser (System Settings -> Desktop & Dock) and links
+# clicked in other apps go through these rules too (docs/CONFIG.md).
 #
 # [[url_rules]]
 # match = "github.com/brk-tech-*"

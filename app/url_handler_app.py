@@ -40,8 +40,10 @@ from app.browser_launch import detect_default_browser_id
 from app.client import ClientError
 
 APP_NAME = "Bunnify Links.app"
-LOCK_NAME = ".bunnify-links.lock"
+
 BUNDLE_ID = "com.thehcma.bunnify.links"
+
+
 HANDLER_VERSION = 5
 """Bump when the generated app changes, so ``upgrade`` rebuilds older ones."""
 
@@ -58,13 +60,7 @@ class HandlerStatus:
     """The ``bunnify`` executable the installed app runs, when it is installed."""
 
 
-ROUTE_ENV_VARS = (
-    "BUNNIFY_DATA_DIR",
-    "BUNNIFY_HOST",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-)
-"""Overrides a terminal run honors that a Finder-launched app would not inherit."""
+LOCK_NAME = ".bunnify-links.lock"
 
 LSREGISTER = Path(
     "/System/Library/Frameworks/CoreServices.framework/Frameworks"
@@ -76,8 +72,21 @@ class LinkHandlerError(ClientError):
     """The handler app could not be built, installed or removed."""
 
 
+ROUTE_ENV_VARS = (
+    "BUNNIFY_DATA_DIR",
+    "BUNNIFY_HOST",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+)
+"""Overrides a terminal run honors that a Finder-launched app would not inherit."""
+
+
+ROUTE_USAGE_MARKER = "usage: bunnify route"
+"""What a ``bunnify`` that supports ``route`` prints when called without a link."""
+
 RunFn = Callable[[Sequence[str]], tuple[int, str]]
 """Run one external tool: returns its exit code and its combined output."""
+
 
 TOOL_TIMEOUT_S = 60
 
@@ -181,6 +190,7 @@ def install_handler_app(
     if not bunnify.is_file():
         raise LinkHandlerError(f"Cannot find the bunnify executable at {bunnify}")
     runner = run or _default_run
+    _require_route_support(runner, bunnify)
     target = handler_app_path(home=home)
     with tempfile.TemporaryDirectory(prefix="bunnify-links-") as work:
         source = Path(work) / "links.applescript"
@@ -204,36 +214,6 @@ def install_handler_app(
     return target
 
 
-def _swap_in(runner: RunFn, built: Path, target: Path, backup: Path) -> None:
-    """Replace ``target`` with ``built`` and register it; undo it all on failure.
-
-    Runs under :func:`_handler_lock`, so the rollback can only ever remove or
-    restore what this call itself replaced.
-    """
-    if target.exists():
-        runner([str(LSREGISTER), "-u", str(target)])
-        backup.parent.mkdir()
-        shutil.move(str(target), str(backup))
-    try:
-        shutil.copytree(built, target, symlinks=True)
-    except FileExistsError as exc:
-        # Someone else installed in the meantime; theirs is not ours to remove.
-        raise LinkHandlerError(
-            "Another install of the link handler app is in progress; "
-            "run the command again once it finishes."
-        ) from exc
-    except BaseException:
-        shutil.rmtree(target, ignore_errors=True)  # the partial copy we made
-        _restore(runner, backup, target)
-        raise
-    try:
-        _run_checked(runner, [str(LSREGISTER), "-f", str(target)], "register")
-    except BaseException:
-        shutil.rmtree(target, ignore_errors=True)
-        _restore(runner, backup, target)
-        raise
-
-
 def uninstall_handler_app(
     *,
     home: Path | None = None,
@@ -252,7 +232,27 @@ def uninstall_handler_app(
 
 
 _BUNNIFY_PATH_KEY = "BunnifyLinksBunnify"
+
 _VERSION_KEY = "BunnifyLinksVersion"
+
+
+def _applescript_string(text: str) -> str:
+    """``text`` made safe inside an AppleScript string literal."""
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _default_run(argv: Sequence[str]) -> tuple[int, str]:
+    try:
+        completed = subprocess.run(
+            list(argv),
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=TOOL_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, str(exc)
+    return completed.returncode, (completed.stdout + completed.stderr).strip()
 
 
 @contextlib.contextmanager
@@ -273,39 +273,6 @@ def _handler_lock(directory: Path) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
-
-
-def _restore(runner: RunFn, backup: Path, target: Path) -> None:
-    """Put the app this install moved aside back, if it moved one."""
-    if backup.exists():
-        shutil.move(str(backup), str(target))
-        runner([str(LSREGISTER), "-f", str(target)])
-
-
-def _route_env(environ: Mapping[str, str] | None) -> dict[str, str]:
-    source = os.environ if environ is None else environ
-    return {
-        key: source[key] for key in ROUTE_ENV_VARS if (source.get(key) or "").strip()
-    }
-
-
-def _applescript_string(text: str) -> str:
-    """``text`` made safe inside an AppleScript string literal."""
-    return text.replace("\\", "\\\\").replace('"', '\\"')
-
-
-def _default_run(argv: Sequence[str]) -> tuple[int, str]:
-    try:
-        completed = subprocess.run(
-            list(argv),
-            capture_output=True,
-            check=False,
-            text=True,
-            timeout=TOOL_TIMEOUT_S,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return 1, str(exc)
-    return completed.returncode, (completed.stdout + completed.stderr).strip()
 
 
 def _patch_info_plist(path: Path, bunnify: Path) -> None:
@@ -363,11 +330,71 @@ def _read_info(app: Path) -> dict[str, object] | None:
     return data if isinstance(data, dict) else None
 
 
+def _require_route_support(runner: RunFn, bunnify: Path) -> None:
+    """Refuse to build an app around a ``bunnify`` that cannot route links.
+
+    The app would be the default browser and every click would fail, so check
+    first: a release older than ``bunnify route`` answers ``Unknown shortcut``.
+    """
+    _code, output = runner([str(bunnify), "route"])
+    if ROUTE_USAGE_MARKER not in output:
+        detail = f" (it said: {output})" if output else ""
+        raise LinkHandlerError(
+            f"{bunnify} does not support `bunnify route` yet{detail}. The link "
+            "handler app needs a bunnify release that includes it; upgrade "
+            "bunnify first. Nothing was changed."
+        )
+
+
+def _restore(runner: RunFn, backup: Path, target: Path) -> None:
+    """Put the app this install moved aside back, if it moved one."""
+    if backup.exists():
+        shutil.move(str(backup), str(target))
+        runner([str(LSREGISTER), "-f", str(target)])
+
+
+def _route_env(environ: Mapping[str, str] | None) -> dict[str, str]:
+    source = os.environ if environ is None else environ
+    return {
+        key: source[key] for key in ROUTE_ENV_VARS if (source.get(key) or "").strip()
+    }
+
+
 def _run_checked(runner: RunFn, argv: Sequence[str], what: str) -> None:
     code, output = runner(argv)
     if code != 0:
         detail = f": {output}" if output else ""
         raise LinkHandlerError(f"Could not {what} the link handler app{detail}")
+
+
+def _swap_in(runner: RunFn, built: Path, target: Path, backup: Path) -> None:
+    """Replace ``target`` with ``built`` and register it; undo it all on failure.
+
+    Runs under :func:`_handler_lock`, so the rollback can only ever remove or
+    restore what this call itself replaced.
+    """
+    if target.exists():
+        runner([str(LSREGISTER), "-u", str(target)])
+        backup.parent.mkdir()
+        shutil.move(str(target), str(backup))
+    try:
+        shutil.copytree(built, target, symlinks=True)
+    except FileExistsError as exc:
+        # Someone else installed in the meantime; theirs is not ours to remove.
+        raise LinkHandlerError(
+            "Another install of the link handler app is in progress; "
+            "run the command again once it finishes."
+        ) from exc
+    except BaseException:
+        shutil.rmtree(target, ignore_errors=True)  # the partial copy we made
+        _restore(runner, backup, target)
+        raise
+    try:
+        _run_checked(runner, [str(LSREGISTER), "-f", str(target)], "register")
+    except BaseException:
+        shutil.rmtree(target, ignore_errors=True)
+        _restore(runner, backup, target)
+        raise
 
 
 def _text(value: object) -> str | None:
