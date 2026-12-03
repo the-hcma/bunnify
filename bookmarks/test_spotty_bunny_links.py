@@ -12,6 +12,7 @@ from django.test import SimpleTestCase
 
 from app.spotty_bunny_agent import (
     LINKS_USAGE,
+    _sync_link_handler,
     links_command,
     run_agent_command,
     status_agent,
@@ -151,6 +152,40 @@ class LinksCommandTests(_Case):
         )
         self.assertEqual(code, 0)
         self.assertEqual(self.out, ["link_handler: not installed"])
+
+
+class ProfileRefreshTests(_Case):
+    def sync(self, **kwargs: object) -> bool:
+        return _sync_link_handler(
+            self.program,
+            home=self.home,
+            err=self.err.append,
+            default_id=lambda: None,
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    def test_a_real_install_refreshes_the_remembered_profiles_first(self) -> None:
+        with (
+            mock.patch("app.spotty_bunny_agent.refresh_profile_cache") as refresh,
+            mock.patch("app.spotty_bunny_agent.install_handler_app") as install,
+        ):
+            install.return_value = self.home / "app"
+            self.assertTrue(self.sync(run=None))
+        refresh.assert_called_once()
+
+    def test_the_refresh_happens_even_without_a_bunnify_beside_the_service(
+        self,
+    ) -> None:
+        self.bunnify.unlink()
+        with mock.patch("app.spotty_bunny_agent.refresh_profile_cache") as refresh:
+            self.assertFalse(self.sync(run=None, explicit=True))
+        refresh.assert_called_once()
+        self.assertTrue(any("cannot find a bunnify" in m for m in self.err))
+
+    def test_an_injected_runner_leaves_the_real_cache_alone(self) -> None:
+        with mock.patch("app.spotty_bunny_agent.refresh_profile_cache") as refresh:
+            self.sync(run=self.tools)
+        refresh.assert_not_called()
 
 
 class LifecycleTests(_Case):

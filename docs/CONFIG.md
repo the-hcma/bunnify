@@ -223,7 +223,9 @@ spotty-bunny links install     # build, sign and register it without restarting 
 spotty-bunny links uninstall
 ```
 
-The app has no Full Disk Access, so it cannot read the browser's profile list itself. Whenever bunnify can read it (a command run from a terminal, or `spotty-bunny links install`/`upgrade`), it remembers the profile names in `browser-profiles.json` in the data directory, and the app resolves names from that. After you create or rename a browser profile, run `spotty-bunny links install` from a terminal to refresh the names. Errors the app hits are appended to `~/Library/Logs/bunnify-links.log`.
+The app has no Full Disk Access, so it cannot read the browser's profile list itself. Whenever bunnify can read it (a command run from a terminal, `spotty-bunny links install`, or `spotty-bunny upgrade`), it remembers the profile names in `browser-profiles.json` in the data directory, and the app resolves names from that. After you create or rename a browser profile, run `spotty-bunny links install` from a terminal to refresh the names.
+
+Because macOS hands HTML files to the default browser too, double-clicking a local `.html` file while Bunnify Links is the default shows a notification instead of opening it; open such files from your browser's File menu. Errors the app hits are appended to `~/Library/Logs/bunnify-links.log`.
 
 Set a `default_browser` first (`bunnify browsers default`): routing never asks the system for its default, so a link that no rule matches and has no default to fall back on opens nothing, and the app shows a notification saying why. To go back, choose your usual browser in System Settings again.
 

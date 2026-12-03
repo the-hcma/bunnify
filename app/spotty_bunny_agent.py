@@ -975,6 +975,8 @@ def _sync_link_handler(
     the person asked for the app, ``explicit``); a build failure is a warning
     because the service itself does not depend on the app.
     """
+    if run is None:  # a real install; tests inject a runner and keep the cache alone
+        refresh_profile_cache(profile_cache_path())
     bunnify = _bunnify_beside(binary)
     if bunnify is None:
         if explicit:
@@ -984,8 +986,6 @@ def _sync_link_handler(
                 "one package."
             )
         return False
-    if run is None:  # a real install; tests inject a runner and keep the cache alone
-        refresh_profile_cache(profile_cache_path())
     try:
         path = install_handler_app(bunnify=bunnify, home=home, run=run)
     except (LinkHandlerError, OSError) as exc:

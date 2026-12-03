@@ -33,7 +33,7 @@ from app.client import ClientError
 
 APP_NAME = "Bunnify Links.app"
 BUNDLE_ID = "com.thehcma.bunnify.links"
-HANDLER_VERSION = 3
+HANDLER_VERSION = 4
 """Bump when the generated app changes, so ``upgrade`` rebuilds older ones."""
 
 
@@ -86,6 +86,12 @@ def build_script(bunnify: str) -> str:
         '\t\tdisplay notification errorMessage with title "Bunnify Links"\n'
         "\tend try\n"
         "end open location\n"
+        "\n"
+        "on open theFiles\n"
+        "\tdisplay notification "
+        '"Bunnify Links only routes web links, so it cannot open this file. '
+        'Open it from your browser instead." with title "Bunnify Links"\n'
+        "end open\n"
         "\n"
         "on run\n"
         "\tdisplay notification "

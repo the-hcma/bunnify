@@ -101,6 +101,11 @@ class BuildScriptTests(SimpleTestCase):
         script = build_script('/odd "dir"\\bin/bunnify')
         self.assertIn('quoted form of "/odd \\"dir\\"\\\\bin/bunnify"', script)
 
+    def test_a_local_file_gets_a_notification_not_silence(self) -> None:
+        script = build_script("/b")
+        self.assertIn("on open theFiles", script)
+        self.assertIn("only routes web links", script)
+
     def test_opening_the_app_itself_explains_what_to_do(self) -> None:
         self.assertIn("on run", build_script("/b"))
         self.assertIn("default web browser", build_script("/b"))
