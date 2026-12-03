@@ -975,9 +975,11 @@ def _sync_link_handler(
     the person asked for the app, ``explicit``); a build failure is a warning
     because the service itself does not depend on the app.
     """
-    if run is None:  # a real install; tests inject a runner and keep the cache alone
-        refresh_profile_cache(profile_cache_path())
     bunnify = _bunnify_beside(binary)
+    if run is None and (bunnify is not None or explicit):
+        # A real install or an explicit request: remember the profile names now,
+        # while a terminal can read them (the app itself cannot).
+        refresh_profile_cache(profile_cache_path())
     if bunnify is None:
         if explicit:
             err(

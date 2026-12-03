@@ -188,6 +188,52 @@ class ProfileRefreshTests(_Case):
         refresh.assert_not_called()
 
 
+class InstallUpgradeTests(_Case):
+    """``install`` and ``upgrade`` build the app, and never fail over it."""
+
+    def run_lifecycle(self, command, **kwargs: object) -> int:
+        from app.spotty_bunny_agent import TccStatus, install_agent, upgrade_agent
+        from bookmarks.test_spotty_bunny import _FakeLaunchctl, _FakeTcc
+
+        tcc = _FakeTcc(TccStatus(True, True))
+        self.program.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        self.program.chmod(0o755)
+        function = {"install": install_agent, "upgrade": upgrade_agent}[command]
+        return function(
+            home=self.home,
+            launchctl=_FakeLaunchctl(),
+            link_run=self.tools,
+            platform="darwin",
+            print_err=self.err.append,
+            probe_tcc=tcc.probe,
+            program=self.program,
+            request_tcc=tcc.request,
+            skip_chord_confirm=True,
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    def test_install_builds_the_app(self) -> None:
+        self.assertEqual(self.run_lifecycle("install"), 0)
+        self.assertTrue(self.app.exists())
+
+    def test_upgrade_refreshes_the_app(self) -> None:
+        self.run_lifecycle("install")
+        self.tools.calls.clear()
+        self.assertEqual(self.run_lifecycle("upgrade"), 0)
+        self.assertIn("osacompile", self.tools.calls)
+
+    def test_a_failed_build_is_a_warning_not_a_failed_install(self) -> None:
+        self.tools.fail = "osacompile"
+        self.assertEqual(self.run_lifecycle("install"), 0)
+        self.assertFalse(self.app.exists())
+        self.assertTrue(any("link handler app not installed" in m for m in self.err))
+
+    def test_no_bunnify_beside_the_service_skips_the_app_quietly(self) -> None:
+        self.bunnify.unlink()
+        self.assertEqual(self.run_lifecycle("install"), 0)
+        self.assertEqual(self.tools.calls, [])
+
+
 class LifecycleTests(_Case):
     def test_uninstall_removes_the_handler_app_too(self) -> None:
         self.links("install")
