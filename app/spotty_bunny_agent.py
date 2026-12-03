@@ -18,7 +18,11 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from app.browser_default import load_default_browser
-from app.browser_launch import BrowserLaunchError
+from app.browser_launch import (
+    BrowserLaunchError,
+    profile_cache_path,
+    refresh_profile_cache,
+)
 from app.process_marker import SPOTTY_BUNNY_COMPONENT, build_marker_arguments
 from app.spotty_bunny_cli import (
     COMMAND_NAME,
@@ -963,6 +967,8 @@ def _sync_link_handler(
     bunnify = _bunnify_beside(binary)
     if bunnify is None:
         return False
+    if run is None:  # a real install; tests inject a runner and keep the cache alone
+        refresh_profile_cache(profile_cache_path())
     try:
         path = install_handler_app(bunnify=bunnify, home=home, run=run)
     except (LinkHandlerError, OSError) as exc:
@@ -1277,7 +1283,9 @@ def _default_profile_browser() -> str | None:
 def _default_profile_configured() -> bool:
     """True when ``config.toml`` pins a default browser profile."""
     from app.browser_default import load_default_browser
-    from app.browser_launch import BrowserLaunchError
+    from app.browser_launch import (
+        BrowserLaunchError,
+    )
 
     try:
         spec = load_default_browser()

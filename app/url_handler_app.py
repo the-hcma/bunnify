@@ -33,7 +33,7 @@ from app.client import ClientError
 
 APP_NAME = "Bunnify Links.app"
 BUNDLE_ID = "com.thehcma.bunnify.links"
-HANDLER_VERSION = 1
+HANDLER_VERSION = 3
 """Bump when the generated app changes, so ``upgrade`` rebuilds older ones."""
 
 
@@ -79,6 +79,10 @@ def build_script(bunnify: str) -> str:
         f'\t\tdo shell script quoted form of "{command}" '
         '& " route " & quoted form of theURL\n'
         "\ton error errorMessage\n"
+        "\t\ttry\n"
+        "\t\t\tdo shell script \"printf '%s\\\\n' \" & quoted form of errorMessage "
+        '& " >> ~/Library/Logs/bunnify-links.log"\n'
+        "\t\tend try\n"
         '\t\tdisplay notification errorMessage with title "Bunnify Links"\n'
         "\tend try\n"
         "end open location\n"
@@ -228,6 +232,15 @@ def _patch_info_plist(path: Path, bunnify: Path) -> None:
                     "CFBundleURLSchemes": ["http", "https"],
                 }
             ],
+            "CFBundleDocumentTypes": [
+                {
+                    "CFBundleTypeName": "HTML document",
+                    "CFBundleTypeRole": "Viewer",
+                    "LSHandlerRank": "Alternate",
+                    "LSItemContentTypes": ["public.html", "public.xhtml"],
+                }
+            ],
+            "NSUserActivityTypes": ["NSUserActivityTypeBrowsingWeb"],
             "LSUIElement": True,
             _BUNNIFY_PATH_KEY: str(bunnify),
             _VERSION_KEY: HANDLER_VERSION,
