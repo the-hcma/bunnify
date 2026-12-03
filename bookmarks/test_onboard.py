@@ -136,6 +136,24 @@ class OnboardTests(SimpleTestCase):
         fields.update(overrides)
         return InstallState(**fields)  # pyright: ignore[reportArgumentType]
 
+    def test_macos_step_mentions_link_routing_whether_or_not_installed(self) -> None:
+        for installed in (False, True):
+            with self.subTest(installed=installed):
+                text = format_onboarding_text(
+                    self._state(
+                        macos_platform=True,
+                        macos_extra=True,
+                        spotty_agent_installed=installed,
+                    )
+                )
+                self.assertIn("Bunnify Links app", text)
+                self.assertIn("bunnify spotty-bunny links status", text)
+                self.assertIn("url_rules", text)
+
+    def test_other_platforms_do_not_mention_link_routing(self) -> None:
+        for state in (self._state(), self._state(windows_platform=True)):
+            self.assertNotIn("Bunnify Links", format_onboarding_text(state))
+
     def test_windows_gets_its_own_spotty_bunny_step(self) -> None:
         text = format_onboarding_text(self._state(windows_platform=True))
         self.assertIn("Windows Spotty Bunny (optional search box):", text)

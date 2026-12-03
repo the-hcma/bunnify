@@ -19,6 +19,8 @@ _bunnify_completion() {
     local -a options
     local -a color_values
     local -a edit_mode_values
+    local -a links_actions
+    local -a spotty_bunny_commands
     local keys
     local selected
     cur="${COMP_WORDS[COMP_CWORD]}"
@@ -28,6 +30,8 @@ _bunnify_completion() {
     list_keys_cmd=(bunnify --list-keys)
     color_values=(auto always never)
     edit_mode_values=(emacs vim)
+    links_actions=(install status uninstall)
+    spotty_bunny_commands=(doctor hotkey install links status uninstall upgrade)
 
     if [[ "${cur}" == -* ]]; then
         options=(--base-url --complete-param --list-keys --list-usage --fzf --prefix --query --print-url --dry-run --color --edit-mode --env-file --help)
@@ -71,6 +75,22 @@ _bunnify_completion() {
                 ;;
         esac
         if [[ "${first_positional_seen}" == true ]]; then
+            # `bunnify spotty-bunny <sub>` and `... links <action>` complete their
+            # own words; every other first word takes free-form arguments.
+            if [[ "${word}" == "spotty-bunny" ]]; then
+                if [[ "${COMP_WORDS[COMP_CWORD - 1]}" == "spotty-bunny" ]]; then
+                    COMPREPLY=()
+                    while IFS= read -r reply; do
+                        COMPREPLY+=("${reply}")
+                    done < <(compgen -W "${spotty_bunny_commands[*]}" -- "${cur}")
+                elif [[ "${COMP_WORDS[COMP_CWORD - 1]}" == "links" &&
+                    "${COMP_WORDS[COMP_CWORD - 2]}" == "spotty-bunny" ]]; then
+                    COMPREPLY=()
+                    while IFS= read -r reply; do
+                        COMPREPLY+=("${reply}")
+                    done < <(compgen -W "${links_actions[*]}" -- "${cur}")
+                fi
+            fi
             return 0
         fi
     done

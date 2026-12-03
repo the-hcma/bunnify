@@ -254,8 +254,9 @@ def _description(platform: str | None = None) -> str:
         "key, press the other on the same side to show it (auto by "
         "default: Control with an external keyboard attached, Option on "
         "laptops with no second Control key; run `spotty-bunny hotkey` "
-        "to view/change). Subcommands: hotkey, install, uninstall, "
-        "status, upgrade (login LaunchAgent). Bare invocation is "
+        "to view/change). Subcommands: hotkey, install, links, "
+        "uninstall, status, upgrade (login LaunchAgent; links manages the "
+        "Bunnify Links app that routes clicked links). Bare invocation is "
         "foreground."
     )
 
