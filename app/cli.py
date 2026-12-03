@@ -16,7 +16,7 @@ from prompt_toolkit.enums import EditingMode
 from prompt_toolkit.shortcuts import CompleteStyle
 
 from app.browser_default import apply_default_browser
-from app.browser_launch import launch, plan_launch
+from app.browser_launch import launch, plan_launch, profile_cache_path
 from app.browser_spec import BrowserSpec
 from app.client import (
     DEFAULT_BASE_URL,
@@ -264,7 +264,7 @@ def open_url(
     """
     browser = apply_default_browser(browser, env_path=env_path)
     if browser is not None:
-        launch(plan_launch(url, browser))
+        launch(plan_launch(url, browser, profile_cache=profile_cache_path()))
         return
     open_fn = opener or webbrowser.open
     opened = open_fn(url)
@@ -1908,7 +1908,9 @@ def _handle_resolved(
     effective_browser = apply_default_browser(resolved.browser, env_path=env_path)
     if effective_browser is not None and not open_browser:
         # Validate (and report) the pin without launching anything.
-        plan = plan_launch(resolved.url, effective_browser)
+        plan = plan_launch(
+            resolved.url, effective_browser, profile_cache=profile_cache_path()
+        )
         click.echo(f"{theme.meta('browser:')} {plan.describe()}", err=True)
     if open_browser:
         open_url(

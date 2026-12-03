@@ -1,0 +1,374 @@
+"""The macOS "Bunnify Links" app: what clicked ``http(s)`` links are handed to.
+
+macOS chooses the app that opens a clicked link by *app bundle*, and Spotty
+Bunny's own process runs inside Homebrew's ``Python.app`` (a bundle that is not
+ours and does not claim web links), so the service itself cannot be the default
+browser. This module builds a small stand-in bundle instead: an AppleScript
+applet (``osacompile`` ships with macOS, so no compiler is needed) that claims
+``http`` and ``https`` and runs ``bunnify route <url>`` for every link it is
+handed. Routing, rules and the no-system-default guard all live in
+:mod:`app.url_router`; the app only passes the link on.
+
+The app lives in ``~/Applications`` (macOS does not offer an app from other
+places as a browser), is signed ad hoc, and is registered with Launch Services.
+Choosing it as the default web browser stays a manual step in System Settings,
+because macOS shows its own confirmation for that and gives scripts no way
+around it. Every external tool goes through an injectable runner so tests never
+build, sign or register anything on a real machine.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from xml.parsers.expat import ExpatError
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+
+from app.browser_launch import detect_default_browser_id
+from app.client import ClientError
+
+APP_NAME = "Bunnify Links.app"
+LOCK_NAME = ".bunnify-links.lock"
+BUNDLE_ID = "com.thehcma.bunnify.links"
+HANDLER_VERSION = 5
+"""Bump when the generated app changes, so ``upgrade`` rebuilds older ones."""
+
+
+@dataclass(frozen=True)
+class HandlerStatus:
+    """What is installed: the app, whether it is current, and whether it is in use."""
+
+    path: Path
+    installed: bool
+    current: bool
+    is_default: bool
+    bunnify: str | None = None
+    """The ``bunnify`` executable the installed app runs, when it is installed."""
+
+
+ROUTE_ENV_VARS = (
+    "BUNNIFY_DATA_DIR",
+    "BUNNIFY_HOST",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+)
+"""Overrides a terminal run honors that a Finder-launched app would not inherit."""
+
+LSREGISTER = Path(
+    "/System/Library/Frameworks/CoreServices.framework/Frameworks"
+    "/LaunchServices.framework/Support/lsregister"
+)
+
+
+class LinkHandlerError(ClientError):
+    """The handler app could not be built, installed or removed."""
+
+
+RunFn = Callable[[Sequence[str]], tuple[int, str]]
+"""Run one external tool: returns its exit code and its combined output."""
+
+TOOL_TIMEOUT_S = 60
+
+
+def build_script(bunnify: str, env: Mapping[str, str] | None = None) -> str:
+    """The AppleScript the app runs: hand each link to ``bunnify route``.
+
+    ``env`` holds the location overrides in effect at install time
+    (:data:`ROUTE_ENV_VARS`), passed through ``env`` so the app reads the same
+    config and data as a terminal run.
+
+    A failure (a refused link, a missing profile) becomes a notification instead
+    of an error dialog, because the app has no window and the person who clicked
+    needs to know why nothing opened.
+    """
+    command = _applescript_string(bunnify)
+    assignments = "".join(
+        f'quoted form of "{_applescript_string(f"{key}={value}")}" & " " & '
+        for key, value in (env or {}).items()
+    )
+    prefix = f'"env " & {assignments}' if assignments else ""
+    return (
+        "on open location theURL\n"
+        "\ttry\n"
+        f'\t\tdo shell script {prefix}quoted form of "{command}" '
+        '& " route " & quoted form of theURL\n'
+        "\ton error errorMessage\n"
+        "\t\ttry\n"
+        "\t\t\tdo shell script \"printf '%s\\\\n' \" & quoted form of errorMessage "
+        '& " >> ~/Library/Logs/bunnify-links.log"\n'
+        "\t\tend try\n"
+        '\t\tdisplay notification errorMessage with title "Bunnify Links"\n'
+        "\tend try\n"
+        "end open location\n"
+        "\n"
+        "on open theFiles\n"
+        "\tdisplay notification "
+        '"Bunnify Links only routes web links, so it cannot open this file. '
+        'Open it from your browser instead." with title "Bunnify Links"\n'
+        "end open\n"
+        "\n"
+        "on run\n"
+        "\tdisplay notification "
+        '"Choose Bunnify Links as the default web browser in System Settings '
+        'to route clicked links." with title "Bunnify Links"\n'
+        "end run\n"
+    )
+
+
+def handler_app_path(*, home: Path | None = None) -> Path:
+    """Where the app is installed: ``~/Applications/Bunnify Links.app``."""
+    return (home if home is not None else Path.home()) / "Applications" / APP_NAME
+
+
+def handler_status(
+    *,
+    bunnify: Path | None = None,
+    default_id: Callable[[], str | None] | None = None,
+    home: Path | None = None,
+) -> HandlerStatus:
+    """Report the installed app. ``current`` means it matches this build.
+
+    ``bunnify`` is the executable it should run: an app built for another one
+    (the install moved, a different pipx environment) is not current.
+    """
+    path = handler_app_path(home=home)
+    plist = _read_info(path)
+    installed = plist is not None
+    baked = None if plist is None else _text(plist.get(_BUNNIFY_PATH_KEY))
+    current = (
+        plist is not None
+        and plist.get(_VERSION_KEY) == HANDLER_VERSION
+        and (bunnify is None or baked == str(bunnify))
+    )
+    identifier = (default_id or detect_default_browser_id)()
+    return HandlerStatus(
+        path=path,
+        installed=installed,
+        current=current,
+        is_default=bool(identifier) and str(identifier).lower() == BUNDLE_ID,
+        bunnify=baked,
+    )
+
+
+def install_handler_app(
+    *,
+    bunnify: Path,
+    home: Path | None = None,
+    platform: str | None = None,
+    run: RunFn | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Path:
+    """Build, sign and register the app, replacing an older one. Returns its path.
+
+    The new app is built in a temporary directory and only moved into place
+    once it has compiled, so a failed build leaves a working install alone.
+    Raises :class:`LinkHandlerError` for anything that goes wrong.
+    """
+    if (platform or sys.platform) != "darwin":
+        raise LinkHandlerError("The link handler app is only available on macOS.")
+    if not bunnify.is_file():
+        raise LinkHandlerError(f"Cannot find the bunnify executable at {bunnify}")
+    runner = run or _default_run
+    target = handler_app_path(home=home)
+    with tempfile.TemporaryDirectory(prefix="bunnify-links-") as work:
+        source = Path(work) / "links.applescript"
+        built = Path(work) / APP_NAME
+        source.write_text(
+            build_script(str(bunnify), _route_env(environ)), encoding="utf-8"
+        )
+        _run_checked(runner, ["osacompile", "-o", str(built), str(source)], "build")
+        _patch_info_plist(built / "Contents" / "Info.plist", bunnify)
+        # Sign before touching the installed app: a failure here must leave the
+        # working one alone (it may be the default browser).
+        _run_checked(
+            runner,
+            ["codesign", "--force", "--deep", "--sign", "-", str(built)],
+            "sign",
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        backup = Path(work) / "previous" / APP_NAME
+        with _handler_lock(target.parent):
+            _swap_in(runner, built, target, backup)
+    return target
+
+
+def _swap_in(runner: RunFn, built: Path, target: Path, backup: Path) -> None:
+    """Replace ``target`` with ``built`` and register it; undo it all on failure.
+
+    Runs under :func:`_handler_lock`, so the rollback can only ever remove or
+    restore what this call itself replaced.
+    """
+    if target.exists():
+        runner([str(LSREGISTER), "-u", str(target)])
+        backup.parent.mkdir()
+        shutil.move(str(target), str(backup))
+    try:
+        shutil.copytree(built, target, symlinks=True)
+    except FileExistsError as exc:
+        # Someone else installed in the meantime; theirs is not ours to remove.
+        raise LinkHandlerError(
+            "Another install of the link handler app is in progress; "
+            "run the command again once it finishes."
+        ) from exc
+    except BaseException:
+        shutil.rmtree(target, ignore_errors=True)  # the partial copy we made
+        _restore(runner, backup, target)
+        raise
+    try:
+        _run_checked(runner, [str(LSREGISTER), "-f", str(target)], "register")
+    except BaseException:
+        shutil.rmtree(target, ignore_errors=True)
+        _restore(runner, backup, target)
+        raise
+
+
+def uninstall_handler_app(
+    *,
+    home: Path | None = None,
+    run: RunFn | None = None,
+) -> bool:
+    """Unregister and delete the app. ``False`` when it was not installed."""
+    target = handler_app_path(home=home)
+    if not target.parent.is_dir():
+        return False
+    with _handler_lock(target.parent):
+        if not target.exists():
+            return False
+        (run or _default_run)([str(LSREGISTER), "-u", str(target)])
+        shutil.rmtree(target)
+    return True
+
+
+_BUNNIFY_PATH_KEY = "BunnifyLinksBunnify"
+_VERSION_KEY = "BunnifyLinksVersion"
+
+
+@contextlib.contextmanager
+def _handler_lock(directory: Path) -> Iterator[None]:
+    """Hold an exclusive lock on the app directory while it is replaced or removed.
+
+    Install and uninstall share it, so two of them never interleave their
+    replace, register and rollback steps. The lock dies with the process.
+    Without ``fcntl`` (Windows, where the app is never built) it does nothing.
+    """
+    if fcntl is None:
+        yield
+        return
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / LOCK_NAME).open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _restore(runner: RunFn, backup: Path, target: Path) -> None:
+    """Put the app this install moved aside back, if it moved one."""
+    if backup.exists():
+        shutil.move(str(backup), str(target))
+        runner([str(LSREGISTER), "-f", str(target)])
+
+
+def _route_env(environ: Mapping[str, str] | None) -> dict[str, str]:
+    source = os.environ if environ is None else environ
+    return {
+        key: source[key] for key in ROUTE_ENV_VARS if (source.get(key) or "").strip()
+    }
+
+
+def _applescript_string(text: str) -> str:
+    """``text`` made safe inside an AppleScript string literal."""
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _default_run(argv: Sequence[str]) -> tuple[int, str]:
+    try:
+        completed = subprocess.run(
+            list(argv),
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=TOOL_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, str(exc)
+    return completed.returncode, (completed.stdout + completed.stderr).strip()
+
+
+def _patch_info_plist(path: Path, bunnify: Path) -> None:
+    """Make the compiled applet a web-link handler with its own identity.
+
+    ``osacompile`` writes an applet with no bundle identifier, no URL types and a
+    list of privacy prompts it will never need; this gives it the identifier
+    Launch Services keys on, claims ``http`` and ``https``, hides it from the
+    Dock (it only exists to receive links) and records what it was built for.
+    """
+    try:
+        with path.open("rb") as handle:
+            info = plistlib.load(handle)
+    except (OSError, plistlib.InvalidFileException, ValueError) as exc:
+        raise LinkHandlerError(
+            f"Cannot read the built app's Info.plist: {exc}"
+        ) from exc
+    for key in [key for key in info if key.endswith("UsageDescription")]:
+        del info[key]
+    info.update(
+        {
+            "CFBundleDisplayName": "Bunnify Links",
+            "CFBundleIdentifier": BUNDLE_ID,
+            "CFBundleName": "Bunnify Links",
+            "CFBundleURLTypes": [
+                {
+                    "CFBundleURLName": "Web link",
+                    "CFBundleURLSchemes": ["http", "https"],
+                }
+            ],
+            "CFBundleDocumentTypes": [
+                {
+                    "CFBundleTypeName": "HTML document",
+                    "CFBundleTypeRole": "Viewer",
+                    "LSHandlerRank": "Alternate",
+                    "LSItemContentTypes": ["public.html", "public.xhtml"],
+                }
+            ],
+            "NSUserActivityTypes": ["NSUserActivityTypeBrowsingWeb"],
+            "LSUIElement": True,
+            _BUNNIFY_PATH_KEY: str(bunnify),
+            _VERSION_KEY: HANDLER_VERSION,
+        }
+    )
+    with path.open("wb") as handle:
+        plistlib.dump(info, handle, fmt=plistlib.FMT_XML)
+
+
+def _read_info(app: Path) -> dict[str, object] | None:
+    try:
+        with (app / "Contents" / "Info.plist").open("rb") as handle:
+            data = plistlib.load(handle)
+    except OSError, plistlib.InvalidFileException, ExpatError, ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _run_checked(runner: RunFn, argv: Sequence[str], what: str) -> None:
+    code, output = runner(argv)
+    if code != 0:
+        detail = f": {output}" if output else ""
+        raise LinkHandlerError(f"Could not {what} the link handler app{detail}")
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None

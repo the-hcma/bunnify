@@ -31,7 +31,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from app.browser_default import apply_default_browser, load_default_browser
-from app.browser_launch import BrowserLaunchError, LaunchPlan, launch, plan_launch
+from app.browser_launch import (
+    BrowserLaunchError,
+    LaunchPlan,
+    launch,
+    plan_launch,
+    profile_cache_path,
+)
 from app.browser_spec import BROWSER_APPS, BrowserSpec
 from app.config import read_scoped_config_tables
 from app.theme import Theme
@@ -151,7 +157,9 @@ def run_route(
         print_fn(_USAGE, err=True)
         return 2
     url = urls[0]
-    plan_it = plan_fn or plan_launch
+    plan_it = plan_fn or (
+        lambda link, spec: plan_launch(link, spec, profile_cache=profile_cache_path())
+    )
     launch_it = launch_fn or launch
     try:
         spec = resolve_route(url, env_path=env_path)

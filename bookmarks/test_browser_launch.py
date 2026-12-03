@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import plistlib
 import sys
 import tempfile
 from io import StringIO
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from django.core.management import call_command
 from django.test import Client, SimpleTestCase, TestCase
@@ -16,14 +17,21 @@ from django.test import Client, SimpleTestCase, TestCase
 from app import browser_launch
 from app.browser_launch import (
     BrowserLaunchError,
+    BrowserProfileNotFoundError,
+    BrowserProfilesAccessError,
     LaunchPlan,
+    _cache_file,
+    _profiles_for_launch,
     browser_from_identifier,
     detect_default_browser_id,
     find_installed_app,
     launch,
     list_profiles,
+    load_profile_cache,
     plan_launch,
+    refresh_profile_cache,
     resolve_profile_dir,
+    save_profile_cache,
     user_data_dir,
 )
 from app.browser_spec import BrowserSpec, parse_browser_spec
@@ -392,7 +400,7 @@ class OpenUrlTests(SimpleTestCase):
             patch("app.cli.launch") as run,
         ):
             open_url("https://x.test", opener=opener, browser=spec)
-        plan.assert_called_once_with("https://x.test", spec)
+        plan.assert_called_once_with("https://x.test", spec, profile_cache=ANY)
         run.assert_called_once_with("PLAN")
         opener.assert_not_called()
 
@@ -446,7 +454,7 @@ class HandleResolvedTests(SimpleTestCase):
             patch("click.echo") as echo,
         ):
             self._call(resolved, open_browser=False)
-        planned.assert_called_once_with("https://x.test", default)
+        planned.assert_called_once_with("https://x.test", default, profile_cache=ANY)
         run.assert_not_called()
         printed = " ".join(str(c.args[0]) for c in echo.call_args_list)
         self.assertIn('Edge, profile "Work"', printed)
@@ -580,3 +588,184 @@ class ServerBrowserTests(TestCase):
             )
             self.assertIn("validation failed", output, msg=repr(bad))
             self.assertTrue(Bookmark.objects.filter(key="keep").exists())
+
+
+class ProfileCacheTests(SimpleTestCase):
+    """A read macOS denies (the link handler app) falls back to remembered names."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.user_data = self.root / "edge"
+        (self.user_data / "Profile 1").mkdir(parents=True)
+        self.state = self.user_data / "Local State"
+        self.state.write_text(
+            json.dumps({"profile": {"info_cache": {"Profile 1": {"name": "Commons"}}}}),
+            encoding="utf-8",
+        )
+        self.cache = self.root / "browser-profiles.json"
+
+    def deny_reads(self):
+        denied = PermissionError(errno.EPERM, "Operation not permitted")
+        return patch.object(Path, "read_text", new=_deny_state(denied))
+
+    def test_a_live_read_is_remembered(self) -> None:
+        self.assertEqual(
+            _profiles_for_launch(self.user_data, self.cache), {"Profile 1": "Commons"}
+        )
+        self.assertEqual(
+            load_profile_cache(self.cache, self.user_data), {"Profile 1": "Commons"}
+        )
+
+    def test_a_denied_read_uses_what_was_remembered(self) -> None:
+        _profiles_for_launch(self.user_data, self.cache)
+        with self.deny_reads():
+            self.assertEqual(
+                _profiles_for_launch(self.user_data, self.cache),
+                {"Profile 1": "Commons"},
+            )
+
+    def test_a_denied_read_with_nothing_remembered_explains_the_alternative(
+        self,
+    ) -> None:
+        with (
+            patch("app.browser_launch.sys.platform", "darwin"),
+            self.deny_reads(),
+            self.assertRaises(BrowserProfilesAccessError) as ctx,
+        ):
+            _profiles_for_launch(self.user_data, self.cache)
+        self.assertIn("Full Disk Access", str(ctx.exception))
+        self.assertIn("links install", str(ctx.exception))
+
+    def test_without_a_cache_path_nothing_is_remembered_or_used(self) -> None:
+        _profiles_for_launch(self.user_data, None)
+        self.assertFalse(self.cache.exists())
+        with self.deny_reads(), self.assertRaises(BrowserProfilesAccessError):
+            _profiles_for_launch(self.user_data, None)
+
+    def test_other_errors_are_not_masked_by_the_cache(self) -> None:
+        _profiles_for_launch(self.user_data, self.cache)
+        self.state.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(BrowserLaunchError):
+            _profiles_for_launch(self.user_data, self.cache)
+
+    def test_a_remembered_profile_that_was_deleted_does_not_resolve(self) -> None:
+        _profiles_for_launch(self.user_data, self.cache)
+        (self.user_data / "Profile 1").rmdir()
+        self.assertIsNone(load_profile_cache(self.cache, self.user_data))
+
+    def test_saving_leaves_no_scratch_file_behind(self) -> None:
+        _profiles_for_launch(self.user_data, self.cache)
+        self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
+
+    def test_a_failed_save_never_raises(self) -> None:
+        blocker = self.root / "blocker"
+        blocker.write_text("a file, not a directory", encoding="utf-8")
+        # The cache directory's parent is a file: neither the write nor the
+        # scratch-file cleanup can work, and neither may raise.
+        save_profile_cache(blocker / "sub" / "cache.json", self.user_data, {"a": "b"})
+        with patch.object(Path, "unlink", side_effect=PermissionError("nope")):
+            save_profile_cache(self.cache, self.user_data, {"Profile 1": "Commons"})
+
+    def test_saves_for_different_browsers_do_not_overwrite_each_other(self) -> None:
+        other = self.root / "chrome"
+        (other / "Default").mkdir(parents=True)
+        save_profile_cache(self.cache, self.user_data, {"Profile 1": "Commons"})
+        save_profile_cache(self.cache, other, {"Default": "Me"})
+        self.assertEqual(
+            load_profile_cache(self.cache, self.user_data), {"Profile 1": "Commons"}
+        )
+        self.assertEqual(load_profile_cache(self.cache, other), {"Default": "Me"})
+
+    def test_a_name_missing_from_the_remembered_list_says_to_refresh(self) -> None:
+        _profiles_for_launch(self.user_data, self.cache)
+        with (
+            patch("app.browser_launch.user_data_dir", return_value=self.user_data),
+            self.deny_reads(),
+            self.assertRaises(BrowserProfileNotFoundError) as ctx,
+        ):
+            plan_launch(
+                "https://example.com",
+                BrowserSpec(app="edge", profile="Brand New"),
+                platform="darwin",
+                find_app=lambda name: "/Applications/Edge.app",
+                profile_cache=self.cache,
+            )
+        message = str(ctx.exception)
+        self.assertIn("remembered from the last terminal run", message)
+        self.assertIn("links install", message)
+        self.assertIn('Remembered profiles: "Commons"', message)
+        self.assertNotIn("create or rename", message)
+
+    def test_a_missing_name_on_a_live_list_keeps_the_usual_message(self) -> None:
+        with (
+            patch("app.browser_launch.user_data_dir", return_value=self.user_data),
+            self.assertRaises(BrowserProfileNotFoundError) as ctx,
+        ):
+            plan_launch(
+                "https://example.com",
+                BrowserSpec(app="edge", profile="Brand New"),
+                platform="darwin",
+                find_app=lambda name: "/Applications/Edge.app",
+                profile_cache=self.cache,
+            )
+        self.assertIn("create or rename", str(ctx.exception))
+
+    def test_remembered_profiles_are_per_user_data_directory(self) -> None:
+        _profiles_for_launch(self.user_data, self.cache)
+        self.assertIsNone(load_profile_cache(self.cache, self.root / "chrome"))
+
+    def test_a_corrupt_or_odd_cache_is_ignored(self) -> None:
+        entry = _cache_file(self.cache, self.user_data)
+        entry.write_text("nope", encoding="utf-8")
+        self.assertIsNone(load_profile_cache(self.cache, self.user_data))
+        entry.write_text(json.dumps({"profiles": ["x"]}), encoding="utf-8")
+        self.assertIsNone(load_profile_cache(self.cache, self.user_data))
+        entry.write_text(
+            json.dumps({"profiles": {"../x": "bad", "Default": 3}}),
+            encoding="utf-8",
+        )
+        self.assertIsNone(load_profile_cache(self.cache, self.user_data))
+        # and a live read repairs it
+        self.assertEqual(
+            _profiles_for_launch(self.user_data, self.cache), {"Profile 1": "Commons"}
+        )
+
+    def test_plan_launch_resolves_through_the_cache(self) -> None:
+        def plan() -> browser_launch.LaunchPlan:
+            with patch("app.browser_launch.user_data_dir", return_value=self.user_data):
+                return plan_launch(
+                    "https://example.com",
+                    BrowserSpec(app="edge", profile="Commons"),
+                    platform="darwin",
+                    find_app=lambda name: "/Applications/Edge.app",
+                    profile_cache=self.cache,
+                )
+
+        self.assertEqual(plan().profile_dir, "Profile 1")
+        with self.deny_reads():
+            self.assertEqual(plan().profile_dir, "Profile 1")
+
+    def test_refresh_remembers_every_installed_browser(self) -> None:
+        with patch("app.browser_launch.user_data_dir", return_value=self.user_data):
+            done = refresh_profile_cache(
+                self.cache,
+                platform="darwin",
+                find_app=lambda name: "/Applications/X.app" if name == "edge" else None,
+            )
+        self.assertEqual(done, ["edge"])
+        self.assertEqual(
+            load_profile_cache(self.cache, self.user_data), {"Profile 1": "Commons"}
+        )
+
+
+def _deny_state(error: Exception):
+    real = Path.read_text
+
+    def read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if self.name == "Local State":
+            raise error
+        return real(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    return read_text

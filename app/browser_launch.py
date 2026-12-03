@@ -9,6 +9,7 @@ be found, :class:`BrowserLaunchError` is raised and nothing is opened.
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import plistlib
@@ -21,9 +22,10 @@ from xml.parsers.expat import ExpatError
 
 from app.browser_spec import BROWSER_APPS, BrowserSpec
 from app.client import ClientError
-from app.config import current_host
+from app.config import current_host, data_dir
 
 LAUNCH_TIMEOUT_SECONDS = 10.0
+PROFILE_CACHE_NAME = "browser-profiles.json"
 
 _MAC_APP_NAMES = {"edge": "Microsoft Edge", "chrome": "Google Chrome"}
 _MAC_BUNDLE_IDS = {
@@ -385,6 +387,140 @@ def resolve_profile_dir(app: str, profile: str, profiles: Mapping[str, str]) -> 
     )
 
 
+def profile_cache_path() -> Path:
+    """Base of the profile cache: ``browser-profiles.json`` in the data dir.
+
+    Each browser's profiles live in their own file next to it (see
+    :func:`_cache_file`), so concurrent saves for different browsers never
+    overwrite each other.
+    """
+    return data_dir() / PROFILE_CACHE_NAME
+
+
+def _cache_file(cache_path: Path, user_data: Path) -> Path:
+    digest = hashlib.sha256(str(user_data).encode("utf-8")).hexdigest()[:12]
+    return cache_path.with_name(f"{cache_path.stem}-{digest}{cache_path.suffix}")
+
+
+def save_profile_cache(
+    cache_path: Path, user_data: Path, profiles: Mapping[str, str]
+) -> None:
+    """Remember ``profiles`` (directory to display name) for ``user_data``.
+
+    Best effort: a cache that cannot be written is only a missed optimization.
+    """
+    target = _cache_file(cache_path, user_data)
+    # Replace atomically so a launch reading at the same moment sees the old
+    # file or the new one, never a half-written one.
+    scratch = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_text(
+            json.dumps(
+                {"user_data": str(user_data), "profiles": dict(profiles)},
+                indent=2,
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+        os.replace(scratch, target)
+    except OSError:
+        pass
+    finally:
+        try:
+            scratch.unlink(missing_ok=True)
+        except OSError:
+            pass  # best effort, like the write itself
+
+
+def load_profile_cache(cache_path: Path, user_data: Path) -> dict[str, str] | None:
+    """The remembered profiles for ``user_data``, or ``None`` when there are none."""
+    try:
+        known = json.loads(_cache_file(cache_path, user_data).read_text("utf-8"))
+    except OSError, ValueError:
+        return None
+    entry = known.get("profiles") if isinstance(known, dict) else None
+    if not isinstance(entry, dict):
+        return None
+    cached = {
+        directory: name
+        for directory, name in entry.items()
+        if isinstance(name, str)
+        and _is_profile_dir_name(directory)
+        # A deleted profile must not resolve: launching it would create a
+        # fresh one, which the live reader refuses for the same reason.
+        and (user_data / directory).is_dir()
+    }
+    return cached or None
+
+
+def refresh_profile_cache(
+    cache_path: Path,
+    *,
+    platform: str | None = None,
+    home: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    find_app: FindAppFn | None = None,
+) -> list[str]:
+    """Re-read every installed browser's profiles into the cache.
+
+    Run it from a process macOS lets read them (a terminal). Returns the
+    browsers refreshed; errors for one browser are skipped, not raised.
+    """
+    platform = platform or sys.platform
+    refreshed: list[str] = []
+    for app in BROWSER_APPS:
+        locate = find_app or (
+            lambda name: find_installed_app(name, platform=platform, home=home)
+        )
+        if locate(app) is None:
+            continue
+        user_data = user_data_dir(app, platform=platform, home=home, env=env)
+        if user_data is None:
+            continue
+        try:
+            profiles = list_profiles(user_data)
+        except BrowserLaunchError:
+            continue
+        save_profile_cache(cache_path, user_data, profiles)
+        refreshed.append(app)
+    return refreshed
+
+
+class _ProfileList(dict[str, str]):
+    """Profiles by directory; ``from_cache`` when a denied read fell back to memory."""
+
+    from_cache: bool = False
+
+
+def _profiles_for_launch(user_data: Path, cache_path: Path | None) -> _ProfileList:
+    """Live profiles, remembered; or the remembered ones when macOS denies the read.
+
+    The link handler app has no Full Disk Access, so it cannot read the
+    browser's ``Local State``; it uses what a terminal run remembered.
+    """
+    try:
+        profiles = _ProfileList(list_profiles(user_data))
+    except BrowserProfilesAccessError as exc:
+        cached = (
+            load_profile_cache(cache_path, user_data)
+            if cache_path is not None
+            else None
+        )
+        if cached is None:
+            raise BrowserProfilesAccessError(
+                f"{exc}. Or, without granting anything: run `spotty-bunny links "
+                "install` (or any browser shortcut) from a terminal once, which "
+                "remembers the profile names for this app"
+            ) from exc
+        remembered = _ProfileList(cached)
+        remembered.from_cache = True
+        return remembered
+    if cache_path is not None:
+        save_profile_cache(cache_path, user_data, profiles)
+    return profiles
+
+
 def plan_launch(
     url: str,
     spec: BrowserSpec,
@@ -394,8 +530,12 @@ def plan_launch(
     env: Mapping[str, str] | None = None,
     find_app: FindAppFn | None = None,
     default_browser: DefaultBrowserFn | None = None,
+    profile_cache: Path | None = None,
 ) -> LaunchPlan:
     """Validate ``spec`` against this machine and build the launch command.
+
+    ``profile_cache`` is where profile names are remembered; a read macOS
+    denies falls back to it.
 
     Raises :class:`BrowserLaunchError` for every unsatisfiable request.
     """
@@ -431,7 +571,22 @@ def plan_launch(
             raise BrowserLaunchError(
                 f"Cannot locate {_DISPLAY_NAMES[app]} profile data on this machine"
             )
-        profile_dir = resolve_profile_dir(app, spec.profile, list_profiles(data_dir))
+        known = _profiles_for_launch(data_dir, profile_cache)
+        try:
+            profile_dir = resolve_profile_dir(app, spec.profile, known)
+        except BrowserProfileNotFoundError as exc:
+            if not known.from_cache:
+                raise
+            # The list is what a terminal remembered, not what exists now: the
+            # profile may simply be newer than the last refresh.
+            remembered = ", ".join(f'"{n}"' for n in sorted(known.values())) or "none"
+            raise BrowserProfileNotFoundError(
+                f'{_DISPLAY_NAMES[app]} has no profile named "{spec.profile}" in '
+                "the list remembered from the last terminal run (macOS blocks "
+                f"reading it from here). Remembered profiles: {remembered}. If "
+                "the profile is new or was renamed, run `spotty-bunny links "
+                "install` from a terminal to refresh it."
+            ) from exc
 
     if platform == "darwin":
         argv: list[str] = ["open"]

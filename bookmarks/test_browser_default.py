@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 from unittest import skipIf
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from django.test import SimpleTestCase
 
@@ -320,7 +320,9 @@ class ApplyDefaultBrowserTests(SimpleTestCase):
                 patch("app.cli.launch"),
             ):
                 open_url("https://example.com", env_path=path)
-        plan.assert_called_once_with("https://example.com", self.DEFAULT)
+        plan.assert_called_once_with(
+            "https://example.com", self.DEFAULT, profile_cache=ANY
+        )
 
     def test_browser_only_pin_ignores_a_profile_only_default(self) -> None:
         with (
@@ -348,7 +350,9 @@ class ApplyDefaultBrowserTests(SimpleTestCase):
                 patch("app.cli.launch") as launch,
             ):
                 open_url("https://example.com")
-        plan.assert_called_once_with("https://example.com", self.DEFAULT)
+        plan.assert_called_once_with(
+            "https://example.com", self.DEFAULT, profile_cache=ANY
+        )
         launch.assert_called_once_with("PLAN")
 
     def test_open_url_without_a_default_uses_the_system_opener(self) -> None:
@@ -478,7 +482,9 @@ class ConfigRobustnessTests(SimpleTestCase):
                 patch("app.cli.launch"),
             ):
                 open_url("https://example.com", env_path=path)
-        plan.assert_called_once_with("https://example.com", BrowserSpec(profile="Work"))
+        plan.assert_called_once_with(
+            "https://example.com", BrowserSpec(profile="Work"), profile_cache=ANY
+        )
 
     def test_one_broken_browser_does_not_hide_a_working_one(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1605,7 +1611,9 @@ class HostRobustnessTests(SimpleTestCase):
                 patch("app.cli.launch") as launch,
             ):
                 open_resolved(ResolvedShortcut("https://x.test", "bookmark", "k", None))
-        plan.assert_called_once_with("https://x.test", BrowserSpec("edge", "Work"))
+        plan.assert_called_once_with(
+            "https://x.test", BrowserSpec("edge", "Work"), profile_cache=ANY
+        )
         launch.assert_called_once_with("PLAN")
 
 
