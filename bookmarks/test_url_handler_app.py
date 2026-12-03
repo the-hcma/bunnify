@@ -7,7 +7,7 @@ import tempfile
 import threading
 from collections.abc import Sequence
 from pathlib import Path
-from unittest import mock
+from unittest import mock, skipIf
 
 from django.test import SimpleTestCase
 
@@ -20,6 +20,7 @@ from app.url_handler_app import (
     _applescript_string,
     _handler_lock,
     build_script,
+    fcntl,
     handler_app_path,
     handler_status,
     install_handler_app,
@@ -273,9 +274,11 @@ class LockTests(_HomeCase):
         self.assertTrue(done.is_set(), "the action must finish once unlocked")
         return not blocked
 
+    @skipIf(fcntl is None, "file locks need fcntl (not on Windows)")
     def test_install_waits_for_the_lock(self) -> None:
         self.assertFalse(self.finishes_while_locked(self.install))
 
+    @skipIf(fcntl is None, "file locks need fcntl (not on Windows)")
     def test_uninstall_waits_for_the_lock(self) -> None:
         self.install()
         self.assertFalse(
