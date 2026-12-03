@@ -72,6 +72,25 @@ spotty_bunny_hotkey = "auto"
 # a default profile.
 # default_browser_prompt = false
 
+# Route links that are only text (not shortcuts) to a browser and profile:
+#   bunnify route https://github.com/brk-tech-labs/engage
+# The first rule whose `match` fits wins. `match` is a case-insensitive glob
+# over host plus path (no scheme, query or fragment). `browser` ("edge" or
+# "chrome") and `profile` work as in a shortcut's `browser` block; a rule with
+# only a `profile` borrows `default_browser`. A link no rule matches opens in
+# the default browser/profile above. The system default browser is never
+# used, so one of the two must name a browser. A machine's own
+# [[hosts.<name>.url_rules]] list replaces this list as a whole.
+#
+# [[url_rules]]
+# match = "github.com/brk-tech-*"
+# profile = "Work"
+#
+# [[url_rules]]
+# match = "github.com/enterprises/brk-tech*"
+# browser = "edge"
+# profile = "Work"
+
 # One config shared between machines? Give a machine its own default in a
 # [hosts.<name>] table; the top-level keys above stay the default for machines
 # without one. `bunnify browsers` prints this machine's name ("This host:");
