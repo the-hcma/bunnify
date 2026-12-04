@@ -150,6 +150,7 @@ def handler_status(
     default_id: Callable[[], str | None] | None = None,
     home: Path | None = None,
     run: RunFn | None = None,
+    check_bunnify: bool = True,
 ) -> HandlerStatus:
     """Report the installed app. ``current`` means it matches this build.
 
@@ -157,7 +158,8 @@ def handler_status(
     (the install moved, a different pipx environment) is not current.
     ``problem`` says when the ``bunnify`` the app runs is gone, not runnable or
     too old to have ``route``, so every click would fail even though the app
-    itself looks current.
+    itself looks current. That check runs the ``bunnify`` (``--help``); callers
+    that only need ``is_default`` pass ``check_bunnify=False`` to skip it.
     """
     path = handler_app_path(home=home)
     plist = _read_info(path)
@@ -175,7 +177,11 @@ def handler_status(
         current=current,
         is_default=bool(identifier) and str(identifier).lower() == BUNDLE_ID,
         bunnify=baked,
-        problem=_baked_problem(baked, run or _probe_run) if installed else None,
+        problem=(
+            _baked_problem(baked, run or _probe_run)
+            if installed and check_bunnify
+            else None
+        ),
     )
 
 

@@ -738,8 +738,14 @@ def status_agent(
     probe_tcc: TccFn | None = None,
     program: Path | None = None,
     link_default_id: Callable[[], str | None] | None = None,
+    link_run: RunFn | None = None,
 ) -> int:
-    """Print agent, process, log, version, and TCC state. Exit 0 if healthy."""
+    """Print agent, process, log, version, and TCC state. Exit 0 if healthy.
+
+    The link handler app is reported too (a broken one prints a ``problem:``
+    line), but it is optional and does not change this exit code: the service
+    itself is what this command is about. ``links status`` exits 1 for it.
+    """
     err = print_err or _print_err
     out = print_fn or print
     if not _is_darwin(platform):
@@ -801,7 +807,9 @@ def status_agent(
     out(f"version: {build_version()}")
     out(f"accessibility: {accessibility}")
     out(f"input_monitoring: {input_monitoring}")
-    for line in _link_handler_lines(binary, home=root, default_id=link_default_id):
+    for line in _link_handler_lines(
+        binary, home=root, default_id=link_default_id, run=link_run
+    ):
         out(line)
     health = read_spotty_bunny_health()
     if health is None:
@@ -1008,7 +1016,9 @@ def _sync_link_handler(
         err(f"{COMMAND_NAME}: warning: link handler app not installed: {exc}")
         return False
     err(f"{COMMAND_NAME}: link handler app {path}")
-    if not handler_status(bunnify=bunnify, home=home, default_id=default_id).is_default:
+    if not handler_status(
+        bunnify=bunnify, home=home, default_id=default_id, check_bunnify=False
+    ).is_default:
         err(LINKS_DEFAULT_HINT)
     try:
         configured = load_default_browser() is not None

@@ -28,9 +28,11 @@ class _Tools:
         self.calls: list[str] = []
         self.fail = fail
         self.route_supported = True
+        self.help_calls = 0
 
     def __call__(self, argv: Sequence[str]) -> tuple[int, str]:
         if argv[-1] == "--help":  # does this bunnify support routing?
+            self.help_calls += 1
             if self.route_supported:
                 return 0, "Usage: bunnify [OPTIONS]\n  bunnify route <url>"
             return 0, "Usage: bunnify [OPTIONS] [SHORTCUT_ARGS]..."
@@ -189,6 +191,26 @@ class LinksCommandTests(_Case):
         self.assertTrue(
             any("failed its --help check (exit 3)" in line for line in self.out)
         )
+
+    def test_install_probes_the_bunnify_once_not_again_for_the_default_hint(
+        self,
+    ) -> None:
+        self.assertEqual(self.links("install"), 0)
+        self.assertEqual(self.tools.help_calls, 1)
+
+    def test_the_service_status_takes_the_runner_and_reports_a_broken_app(self) -> None:
+        import inspect
+
+        from app.spotty_bunny_agent import _link_handler_lines, status_agent
+
+        self.assertIn("link_run", inspect.signature(status_agent).parameters)
+        self.links("install")
+        self.tools.route_supported = False
+        lines = _link_handler_lines(
+            self.program, home=self.home, default_id=lambda: None, run=self.tools
+        )
+        self.assertIn("broken", lines[0])
+        self.assertTrue(any(line.startswith("problem:") for line in lines))
 
     def test_a_healthy_app_still_exits_zero(self) -> None:
         self.links("install")
