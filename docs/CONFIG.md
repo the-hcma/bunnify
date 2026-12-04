@@ -36,6 +36,7 @@ Run `bunnify setup` to write verified settings. Existing base-URL-only files rem
 - `BUNNIFY_BOOKMARKS` overrides the bookmarks file path.
 - `BUNNIFY_EDIT_MODE` selects `vim` or `emacs` CLI editing keys.
 - `BUNNIFY_LOG_LEVEL`, `BUNNIFY_LOG_CONSOLE`, and `BUNNIFY_LOG_FILE` configure server logging.
+- `BUNNIFY_SERVER_PROGRAM` pins the `bunnify-server` executable that the macOS server LaunchAgent runs. Without it, `bunnify-server install` and `upgrade`, and `bunnify upgrade`, use the `bunnify-server` that belongs to the install running the command (not whichever copy is first on `PATH`), and `upgrade` prints `program changed: <old> -> <new>` when that moves the agent. Set it to keep running a source checkout on purpose.
 - `BUNNIFY_SPOTTY_BUNNY_LOG_FILE` overrides the Spotty Bunny log path (default `$BUNNIFY_DATA_DIR/spotty-bunny.log`, or `~/.local/share/bunnify/spotty-bunny.log`). `spotty-bunny --log-file` also sets it. Rotation matches the server (10 MiB, 5 backups).
 
 `BUNNIFY_MODE`, `BUNNIFY_BASE_URL`, and `BUNNIFY_LOCAL_PORT` are **not** read at runtime anymore — set `mode` / `base_url` / `local_port` in `config.toml` instead (`bunnify setup` writes it for you). Those variables are still recognized once, read-only, to migrate an old `config.env` (or bare environment variables from very old installs) into `config.toml`.

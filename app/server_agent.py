@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
@@ -24,6 +24,7 @@ AGENT_COMMANDS = frozenset({"install", "status", "uninstall", "upgrade"})
 AGENT_LABEL = "com.thehcma.bunnify"
 AGENT_PLIST_NAME = f"{AGENT_LABEL}.plist"
 COMMAND_NAME = "bunnify-server"
+PROGRAM_ENV_VAR = "BUNNIFY_SERVER_PROGRAM"
 DEFAULT_PORT = 8000
 HEALTH_TIMEOUT_S = 60.0
 LAUNCHCTL_TIMEOUT_S = 10
@@ -246,12 +247,31 @@ def server_program() -> Path | None:
     return Path(argv[0])
 
 
-def server_program_arguments() -> list[str] | None:
-    """Absolute argv launchd should use as the program prefix."""
+def server_program_arguments(
+    *,
+    environ: Mapping[str, str] | None = None,
+    executable: str | None = None,
+) -> list[str] | None:
+    """Absolute argv launchd should use as the program prefix.
+
+    The program belongs to the install that is running this command, so an
+    upgrade from the pipx install does not re-point the agent at whichever
+    ``bunnify-server`` happens to come first on ``PATH`` (a stale source
+    checkout, say). Order: ``BUNNIFY_SERVER_PROGRAM`` (a deliberate choice),
+    the ``bunnify-server`` beside the running interpreter, then ``PATH``.
+    """
+    env = os.environ if environ is None else environ
+    explicit = env.get(PROGRAM_ENV_VAR)
+    if explicit:
+        return [str(Path(explicit).expanduser().absolute())]
+    python = Path(executable if executable is not None else sys.executable)
+    beside = python.parent / COMMAND_NAME
+    if beside.is_file() and os.access(beside, os.X_OK):
+        return [str(beside)]
     found = shutil.which(COMMAND_NAME)
     if found:
         return [found]
-    module = Path(sys.executable).resolve()
+    module = python.resolve()
     if module.is_file() and os.access(module, os.X_OK):
         return [str(module), "-m", "app.server_cli"]
     return None
@@ -374,7 +394,8 @@ def upgrade_agent(
     chosen_bookmarks = bookmarks
     if chosen_bookmarks is None:
         chosen_bookmarks = _bookmarks_from_argv(plist_argv)
-    return install_agent(
+    previous_program = plist_argv[0] if plist_argv else None
+    code = install_agent(
         bookmarks=chosen_bookmarks,
         home=root,
         launchctl=launchctl,
@@ -385,6 +406,11 @@ def upgrade_agent(
         program=program,
         timeout_s=timeout_s,
     )
+    if code == 0 and previous_program is not None:
+        current = _plist_program_arguments(plist)
+        if current and current[0] != previous_program:
+            err(f"{COMMAND_NAME}: program changed: {previous_program} -> {current[0]}")
+    return code
 
 
 @dataclass(frozen=True)
