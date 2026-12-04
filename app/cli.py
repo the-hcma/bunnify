@@ -9,7 +9,7 @@ import time
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import click
 from prompt_toolkit.enums import EditingMode
@@ -870,21 +870,27 @@ def run_upgrade(
             "This process is still the checkout. Use the pipx path above "
             "(after `pipx ensurepath`) for the upgraded app."
         )
+    agents_refreshed = True
     if refresh_launch_agents and sys.platform in ("darwin", "win32"):
-        _refresh_agents_after_upgrade(
+        agents_refreshed = _refresh_agents_after_upgrade(
             pipx_app=pipx_app,
             include_spotty=refresh_launch_agents is True,
             runner=runner,
             print_fn=log,
             theme=colors,
         )
-    _report_post_upgrade_coherence(
-        print_fn=log,
-        theme=colors,
-        refresh_launch_agents=refresh_launch_agents,
-        upgraded_build=after_pipx,
-        env_path=env_path,
-    )
+    if agents_refreshed:
+        _report_post_upgrade_coherence(
+            print_fn=log,
+            theme=colors,
+            refresh_launch_agents=refresh_launch_agents,
+            upgraded_build=after_pipx,
+            env_path=env_path,
+        )
+    else:
+        # The coherence check can restart agents with this process's
+        # half-replaced modules; leave that to the next `bunnify upgrade`.
+        log(colors.dim("Skipping the post-upgrade coherence check."))
     if reconfigure_after_upgrade:
         log(colors.dim("Opening setup to reconfigure…"))
         try:
@@ -899,6 +905,11 @@ def run_upgrade(
             # Package upgrade already succeeded; do not fail the CLI on setup abort.
             log(colors.warn(f"Setup after upgrade did not finish: {exc}"))
             log(colors.dim("Run `bunnify setup` when ready to reconfigure."))
+    if not agents_refreshed:
+        raise ClientError(
+            "The package was upgraded, but the agent refresh failed. "
+            "Run: bunnify upgrade"
+        )
 
 
 def _spotty_bunny_agent_installed() -> bool:
@@ -1645,24 +1656,33 @@ def _refresh_agents_after_upgrade(
     runner: Callable[..., subprocess.CompletedProcess[str]],
     print_fn: Callable[[str], None],
     theme: Theme,
-) -> None:
+) -> bool:
     """Refresh the agents with the upgraded ``bunnify``, in its own process.
 
     pipx has just replaced the files this process was loaded from, so importing
     more of the package here mixes old and new modules (an ``ImportError`` the
     moment a release adds a name that an already-imported module needs). The
     upgraded binary imports everything fresh. With no upgraded binary to hand
-    over to, refresh in this process as before.
+    over to, refresh in this process as before. Returns ``False`` when the
+    refresh failed.
+
+    From a terminal the child inherits stdin and stdout, so the guided
+    permission repair (which needs a terminal) still works; only stderr is
+    captured, to recognise an older binary that rejects the option.
     """
     mode = "all" if include_spotty else "server"
     if pipx_app is not None and pipx_app.is_file():
+        interactive = sys.stdin.isatty() and sys.stdout.isatty()
+        streams: dict[str, Any] = (
+            {"stderr": subprocess.PIPE} if interactive else {"capture_output": True}
+        )
         try:
             completed = runner(
                 [str(pipx_app), "--refresh-agents", mode],
-                capture_output=True,
                 check=False,
                 text=True,
                 timeout=REFRESH_AGENTS_TIMEOUT_S,
+                **streams,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             print_fn(
@@ -1671,14 +1691,13 @@ def _refresh_agents_after_upgrade(
                     f"({exc}). Run: bunnify upgrade"
                 )
             )
-            return
+            return False
         if _lacks_refresh_option(completed):
             # An upgraded bunnify older than this option (a checkout run
             # before the release, a pinned git install): refresh here instead.
-            _refresh_agents_in_process(
+            return _refresh_agents_in_process(
                 include_spotty=include_spotty, print_fn=print_fn, theme=theme
             )
-            return
         for stream in (completed.stdout, completed.stderr):
             for line in (stream or "").splitlines():
                 print_fn(line)
@@ -1686,8 +1705,9 @@ def _refresh_agents_after_upgrade(
             print_fn(
                 theme.warn("The agent refresh did not finish. Run: bunnify upgrade")
             )
-        return
-    _refresh_agents_in_process(
+            return False
+        return True
+    return _refresh_agents_in_process(
         include_spotty=include_spotty, print_fn=print_fn, theme=theme
     )
 
