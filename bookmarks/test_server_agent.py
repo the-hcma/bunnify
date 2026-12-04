@@ -986,6 +986,35 @@ class ServerProgramArgumentsTests(SimpleTestCase):
             )
             self.assertEqual(different, ([str(other)], False))
 
+    def test_the_same_program_through_a_symlink_keeps_the_pin(self) -> None:
+        from app.server_agent import (
+            AGENT_LABEL,
+            _choose_program,
+            format_agent_plist,
+        )
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            real = _write_executable(home / "checkout" / "bunnify-server")
+            link = home / "bin" / "bunnify-server"
+            link.parent.mkdir()
+            try:
+                link.symlink_to(real)
+            except OSError:
+                self.skipTest("symlinks are not available here")
+            plist = home / f"{AGENT_LABEL}.plist"
+            plist.write_text(
+                format_agent_plist(
+                    home=home, program_arguments=[str(real)], pinned=True
+                ),
+                encoding="utf-8",
+            )
+            argv, pinned = _choose_program(
+                [str(link)], plist=plist, err=lambda _m: None, environ={}
+            )
+            self.assertEqual(argv, [str(link)])
+            self.assertTrue(pinned)
+
     def test_keeping_a_pin_that_differs_says_so(self) -> None:
         from app.server_agent import (
             AGENT_LABEL,

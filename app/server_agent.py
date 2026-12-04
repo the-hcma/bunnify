@@ -687,7 +687,7 @@ def _choose_program(
         # (a restart of the same executable must not silently unpin it).
         previous = _plist_program_arguments(plist) if resolved else None
         same = bool(
-            resolved and previous and previous[0] == resolved[0]
+            resolved and previous and _same_program(previous[0], resolved[0])
         ) and _plist_program_pinned(plist)
         return resolved, same
     env = os.environ if environ is None else environ
@@ -713,6 +713,16 @@ def _choose_program(
             "to pin another."
         )
     return server_program_arguments(environ=env), False
+
+
+def _same_program(left: str, right: str) -> bool:
+    """Whether two program paths name the same file (symlinks included)."""
+    if left == right:
+        return True
+    try:
+        return Path(left).expanduser().resolve() == Path(right).expanduser().resolve()
+    except OSError:
+        return False
 
 
 def _plist_dict(plist: Path) -> dict[str, object] | None:
