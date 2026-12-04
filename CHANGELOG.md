@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.4.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.3.0...bunnify-v1.4.0) (2026-12-04)
+
+
+### Features
+
+* macOS link handler app managed by Spotty Bunny ([#635](https://github.com/the-hcma/bunnify/issues/635)) ([c4c0ce7](https://github.com/the-hcma/bunnify/commit/c4c0ce70602ee7272a5208fffb2b64343e1bbaeb))
+* onboarding, completion and docs for link routing ([#636](https://github.com/the-hcma/bunnify/issues/636)) ([d16d85e](https://github.com/the-hcma/bunnify/commit/d16d85ee463b56c1ffa4d8800525e7295c9997bc))
+* route plain links to a browser profile with url_rules ([#634](https://github.com/the-hcma/bunnify/issues/634)) ([85adf96](https://github.com/the-hcma/bunnify/commit/85adf9622e4eaddea198aefb6a54bade4e394e9c))
+
+
+### Documentation
+
+* add bunnify-links agent skill ([#637](https://github.com/the-hcma/bunnify/issues/637)) ([90aba4b](https://github.com/the-hcma/bunnify/commit/90aba4bed4705082717b462aff9acb0cd50407d3))
+
 ## [1.3.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.2.0...bunnify-v1.3.0) (2026-11-12)
 
 
