@@ -688,6 +688,10 @@ def _choose_program(
     """
     if program is not None:
         resolved = _resolve_program_arguments(program)
+        env_for_program = os.environ if environ is None else environ
+        if env_for_program.get(PROGRAM_ENV_VAR) == PROGRAM_AUTO:
+            # An explicit request to follow this install clears any pin.
+            return resolved, False
         # An explicit program that is the one already pinned keeps the pin
         # (a restart of the same executable must not silently unpin it).
         previous = _plist_program_arguments(plist) if resolved else None
