@@ -13,7 +13,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
-from xml.parsers.expat import ExpatError
 from xml.sax.saxutils import escape
 
 from app.client import check_health
@@ -79,10 +78,12 @@ def format_agent_plist(
     # (e.g. under test on Windows), matching the template's hardcoded
     # "__HOME__/Library/Logs/..." paths.
     pin_xml = f"  <key>{_PINNED_KEY}</key>\n  <true/>\n\n" if pinned else ""
+    # Fill the program arguments last: a path that contains a placeholder
+    # token (``__PINNED__``, ``__HOME__``) must come out unchanged.
     return (
-        _PLIST_TEMPLATE.replace("__PROGRAM_ARGUMENTS__", args_xml)
-        .replace("__PINNED__", pin_xml)
+        _PLIST_TEMPLATE.replace("__PINNED__", pin_xml)
         .replace("__HOME__", escape(home.as_posix()))
+        .replace("__PROGRAM_ARGUMENTS__", args_xml)
     )
 
 
@@ -536,7 +537,7 @@ def _plist_program_arguments(plist: Path) -> list[str] | None:
         return None
     try:
         text = plist.read_text(encoding="utf-8")
-    except OSError:
+    except OSError, UnicodeDecodeError:
         return None
     marker = "<key>ProgramArguments</key>"
     start = text.find(marker)
@@ -703,7 +704,7 @@ def _choose_program(
 def _plist_program_pinned(plist: Path) -> bool:
     try:
         data = plistlib.loads(plist.read_bytes())
-    except OSError, ValueError, plistlib.InvalidFileException, ExpatError:
+    except Exception:  # any parser failure just means: not pinned
         return False
     return isinstance(data, dict) and data.get(_PINNED_KEY) is True
 

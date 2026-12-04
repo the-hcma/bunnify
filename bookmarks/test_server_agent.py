@@ -923,6 +923,39 @@ class ServerProgramArgumentsTests(SimpleTestCase):
             )
             self.assertFalse(_plist_program_pinned(plist))
             self.assertFalse(_plist_program_pinned(Path(tmp) / "missing.plist"))
+            # Structural failures inside the parser (an empty stack) too.
+            plist.write_bytes(
+                b'<?xml version="1.0"?><plist version="1.0"><key>x</key></plist>'
+            )
+            self.assertFalse(_plist_program_pinned(plist))
+            # A binary plist is valid; the text reader must not choke on it.
+            import plistlib
+
+            from app.server_agent import _plist_program_arguments
+
+            plist.write_bytes(
+                plistlib.dumps({"ProgramArguments": ["/x"]}, fmt=plistlib.FMT_BINARY)
+            )
+            self.assertIsNone(_plist_program_arguments(plist))
+
+    def test_a_path_with_a_placeholder_token_comes_out_unchanged(self) -> None:
+        from app.server_agent import _plist_program_arguments, format_agent_plist
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            program = "/tmp/__PINNED__/__HOME__/bunnify-server"
+            plist = home / "agent.plist"
+            plist.write_text(
+                format_agent_plist(
+                    home=home,
+                    program_arguments=[program, "--port", "8123"],
+                    pinned=True,
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _plist_program_arguments(plist), [program, "--port", "8123"]
+            )
 
     def test_keeping_a_pin_that_differs_says_so(self) -> None:
         from app.server_agent import (
