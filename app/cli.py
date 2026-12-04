@@ -870,16 +870,23 @@ def run_upgrade(
             "This process is still the checkout. Use the pipx path above "
             "(after `pipx ensurepath`) for the upgraded app."
         )
-    agents_refreshed = True
+    refresh_result: str = "in-process"
     if refresh_launch_agents and sys.platform in ("darwin", "win32"):
-        agents_refreshed = _refresh_agents_after_upgrade(
+        refresh_result = _refresh_agents_after_upgrade(
             pipx_app=pipx_app,
             include_spotty=refresh_launch_agents is True,
             runner=runner,
             print_fn=log,
             theme=colors,
+            env_path=env_path,
         )
-    if agents_refreshed:
+    agents_refreshed = refresh_result != "failed"
+    if refresh_result == "failed":
+        # The coherence check can restart agents with this process's
+        # half-replaced modules; leave that to the next `bunnify upgrade`.
+        log(colors.dim("Skipping the post-upgrade coherence check."))
+    elif refresh_result != "delegated":
+        # A delegated refresh already ran the check in the upgraded process.
         _report_post_upgrade_coherence(
             print_fn=log,
             theme=colors,
@@ -887,10 +894,6 @@ def run_upgrade(
             upgraded_build=after_pipx,
             env_path=env_path,
         )
-    else:
-        # The coherence check can restart agents with this process's
-        # half-replaced modules; leave that to the next `bunnify upgrade`.
-        log(colors.dim("Skipping the post-upgrade coherence check."))
     if reconfigure_after_upgrade:
         log(colors.dim("Opening setup to reconfigure…"))
         try:
@@ -1656,15 +1659,19 @@ def _refresh_agents_after_upgrade(
     runner: Callable[..., subprocess.CompletedProcess[str]],
     print_fn: Callable[[str], None],
     theme: Theme,
-) -> bool:
+    env_path: Path | None = None,
+) -> Literal["delegated", "in-process", "failed"]:
     """Refresh the agents with the upgraded ``bunnify``, in its own process.
 
     pipx has just replaced the files this process was loaded from, so importing
     more of the package here mixes old and new modules (an ``ImportError`` the
     moment a release adds a name that an already-imported module needs). The
     upgraded binary imports everything fresh. With no upgraded binary to hand
-    over to, refresh in this process as before. Returns ``False`` when the
-    refresh failed.
+    over to, refresh in this process as before.
+
+    Returns ``"delegated"`` when the upgraded binary refreshed the agents and
+    ran the coherence check itself, ``"in-process"`` when this process did the
+    refresh (so the caller runs the coherence check), and ``"failed"``.
 
     From a terminal the child inherits stdin and stdout, so the guided
     permission repair (which needs a terminal) still works; only stderr is
@@ -1678,7 +1685,12 @@ def _refresh_agents_after_upgrade(
         )
         try:
             completed = runner(
-                [str(pipx_app), "--refresh-agents", mode],
+                [
+                    str(pipx_app),
+                    *(["--env-file", str(env_path)] if env_path is not None else []),
+                    "--refresh-agents",
+                    mode,
+                ],
                 check=False,
                 text=True,
                 timeout=REFRESH_AGENTS_TIMEOUT_S,
@@ -1691,11 +1703,11 @@ def _refresh_agents_after_upgrade(
                     f"({exc}). Run: bunnify upgrade"
                 )
             )
-            return False
+            return "failed"
         if _lacks_refresh_option(completed):
             # An upgraded bunnify older than this option (a checkout run
             # before the release, a pinned git install): refresh here instead.
-            return _refresh_agents_in_process(
+            return _in_process_status(
                 include_spotty=include_spotty, print_fn=print_fn, theme=theme
             )
         for stream in (completed.stdout, completed.stderr):
@@ -1705,11 +1717,20 @@ def _refresh_agents_after_upgrade(
             print_fn(
                 theme.warn("The agent refresh did not finish. Run: bunnify upgrade")
             )
-            return False
-        return True
-    return _refresh_agents_in_process(
+            return "failed"
+        return "delegated"
+    return _in_process_status(
         include_spotty=include_spotty, print_fn=print_fn, theme=theme
     )
+
+
+def _in_process_status(
+    *, include_spotty: bool, print_fn: Callable[[str], None], theme: Theme
+) -> Literal["in-process", "failed"]:
+    refreshed = _refresh_agents_in_process(
+        include_spotty=include_spotty, print_fn=print_fn, theme=theme
+    )
+    return "in-process" if refreshed else "failed"
 
 
 def _lacks_refresh_option(completed: subprocess.CompletedProcess[str]) -> bool:
@@ -2795,6 +2816,17 @@ def main(
                 print_fn=click.echo,
                 theme=theme,
             )
+            if refreshed:
+                package, commit = get_build_info()
+                _report_post_upgrade_coherence(
+                    print_fn=click.echo,
+                    theme=theme,
+                    refresh_launch_agents=(
+                        True if refresh_agents_mode == "all" else "server"
+                    ),
+                    upgraded_build=f"{package} ({commit})",
+                    env_path=env_file,
+                )
             raise SystemExit(0 if refreshed else 1)
         if upgrade_requested or shortcut_args == ("upgrade",):
             run_upgrade(print_fn=click.echo, theme=theme, env_path=env_file)

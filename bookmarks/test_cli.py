@@ -4916,6 +4916,60 @@ class ConfigUnitTests(TestCase):
                     else:
                         self.assertTrue(kwargs["capture_output"])
 
+    def test_delegated_refresh_skips_the_parent_coherence_check(self) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from app.cli import main
+
+        done = subprocess.CompletedProcess(["pipx"], 0, "", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "bunnify"
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            with (
+                patch("app.cli.sys.platform", "darwin"),
+                patch("app.cli.is_source_checkout", return_value=False),
+                patch("app.cli.shutil.which", return_value="/usr/bin/pipx"),
+                patch("app.cli.macos_extra_installed", return_value=False),
+                patch("app.cli._pypi_latest_version", return_value="0.5.0"),
+                patch("app.cli._pipx_bunnify_path", return_value=app),
+                patch("app.cli._read_executable_build", return_value="0.5.0 (new)"),
+                patch("app.cli.subprocess.run", return_value=done),
+                patch("app.cli._report_post_upgrade_coherence") as coherence,
+            ):
+                result = CliRunner().invoke(main, ["upgrade"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        coherence.assert_not_called()
+
+    def test_hand_off_passes_the_env_file(self) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock
+
+        from app.cli import _refresh_agents_after_upgrade
+        from app.theme import Theme
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "bunnify"
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            runner = MagicMock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+            status = _refresh_agents_after_upgrade(
+                pipx_app=app,
+                include_spotty=True,
+                runner=runner,
+                print_fn=lambda _m: None,
+                theme=Theme(enabled=False),
+                env_path=Path("/cfg/config.toml"),
+            )
+        self.assertEqual(status, "delegated")
+        self.assertEqual(
+            runner.call_args.args[0],
+            [str(app), "--env-file", "/cfg/config.toml", "--refresh-agents", "all"],
+        )
+
     def test_failed_refresh_fails_the_upgrade_and_skips_recovery(self) -> None:
         import subprocess
         from pathlib import Path
@@ -4967,13 +5021,22 @@ class ConfigUnitTests(TestCase):
 
         for refreshed, code in ((True, 0), (False, 1)):
             with self.subTest(refreshed=refreshed):
-                with patch(
-                    "app.cli._refresh_agents_in_process", return_value=refreshed
-                ) as refresh:
+                with (
+                    patch(
+                        "app.cli._refresh_agents_in_process", return_value=refreshed
+                    ) as refresh,
+                    patch("app.cli._report_post_upgrade_coherence") as coherence,
+                ):
                     result = CliRunner().invoke(main, ["--refresh-agents", "server"])
                 self.assertEqual(result.exit_code, code, result.output)
                 self.assertFalse(refresh.call_args.kwargs["include_spotty"])
-        with patch("app.cli._refresh_agents_in_process", return_value=True) as refresh:
+                # The upgraded process also runs the coherence check, but
+                # only after a refresh that worked.
+                self.assertEqual(coherence.called, refreshed)
+        with (
+            patch("app.cli._refresh_agents_in_process", return_value=True) as refresh,
+            patch("app.cli._report_post_upgrade_coherence"),
+        ):
             CliRunner().invoke(main, ["--refresh-agents", "all"])
         self.assertTrue(refresh.call_args.kwargs["include_spotty"])
 
