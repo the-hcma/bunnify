@@ -36,8 +36,9 @@ class LinksSkillTests(SimpleTestCase):
         text = SKILL.read_text(encoding="utf-8")
         named = set(re.findall(r"spotty-bunny links (\w+)", text))
         self.assertTrue(named)
-        for action in named:
-            self.assertIn(action, LINKS_USAGE, action)
+        usage = re.search(r"\[([^\]]+)\]", LINKS_USAGE)
+        assert usage is not None
+        self.assertLessEqual(named, set(usage.group(1).split("|")))
 
     def test_every_doc_link_resolves(self) -> None:
         text = SKILL.read_text(encoding="utf-8")

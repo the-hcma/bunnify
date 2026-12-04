@@ -22,7 +22,7 @@ metadata:
 
 1. `spotty-bunny links status`: is it installed, current, and the default browser?
 2. `tail ~/Library/Logs/bunnify-links.log`: the app's own error.
-3. `bunnify route --dry-run <url>` from a terminal: the URL and the browser and profile it would open (it does not name the matching rule; with overlapping rules, check the order in `[[url_rules]]`). Never run it without `--dry-run` just to test; that opens the link.
+3. `bunnify route --dry-run <url>` from a terminal: the URL and the browser and profile it would open (it does not name the matching rule or say whether the default browser was used; to trace a match, read the `[[url_rules]]` in order, first match wins). Never run it without `--dry-run` just to test; that opens the link.
 4. A profile name the app reports as unknown has two possible causes. First check the exact spelling of the name in the rule and which browser it selects. Only if the profile is new or was renamed is the cache stale: then run `spotty-bunny links install` from a terminal to refresh it. Reinstalling does not fix a misspelled rule.
 5. Rebuild with `spotty-bunny links install`. Remove with `spotty-bunny links uninstall`, then pick your usual browser in System Settings.
 
