@@ -452,7 +452,9 @@ class StatusTests(_HomeCase):
         ):
             with self.subTest(identifier):
                 status = handler_status(
-                    home=self.home, default_id=lambda i=identifier: i
+                    home=self.home,
+                    default_id=lambda i=identifier: i,
+                    check_bunnify=False,
                 )
                 self.assertIs(status.is_default, expected)
 
