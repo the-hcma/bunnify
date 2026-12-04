@@ -1015,6 +1015,19 @@ class ServerProgramArgumentsTests(SimpleTestCase):
             self.assertEqual(argv, [str(link)])
             self.assertTrue(pinned)
 
+    def test_a_home_with_a_placeholder_token_comes_out_unchanged(self) -> None:
+        from app.server_agent import _plist_string, format_agent_plist
+
+        home = Path("/Users/__PROGRAM_ARGUMENTS__")
+        text = format_agent_plist(
+            home=home, program_arguments=["/x/bunnify-server"], pinned=True
+        )
+        self.assertEqual(
+            _plist_string(text, "StandardErrorPath"),
+            "/Users/__PROGRAM_ARGUMENTS__/Library/Logs/bunnify.err.log",
+        )
+        self.assertEqual(text.count("<string>/x/bunnify-server</string>"), 1)
+
     def test_keeping_a_pin_that_differs_says_so(self) -> None:
         from app.server_agent import (
             AGENT_LABEL,

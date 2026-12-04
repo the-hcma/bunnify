@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -78,12 +79,16 @@ def format_agent_plist(
     # (e.g. under test on Windows), matching the template's hardcoded
     # "__HOME__/Library/Logs/..." paths.
     pin_xml = f"  <key>{_PINNED_KEY}</key>\n  <true/>\n\n" if pinned else ""
-    # Fill the program arguments last: a path that contains a placeholder
-    # token (``__PINNED__``, ``__HOME__``) must come out unchanged.
-    return (
-        _PLIST_TEMPLATE.replace("__PINNED__", pin_xml)
-        .replace("__HOME__", escape(home.as_posix()))
-        .replace("__PROGRAM_ARGUMENTS__", args_xml)
+    # One pass over the template: a value that itself contains a placeholder
+    # token (a program path or home directory with ``__HOME__`` in it) must
+    # come out unchanged, so no value is ever substituted into another.
+    values = {
+        "__PINNED__": pin_xml,
+        "__HOME__": escape(home.as_posix()),
+        "__PROGRAM_ARGUMENTS__": args_xml,
+    }
+    return re.sub(
+        "|".join(values), lambda match: values[match.group(0)], _PLIST_TEMPLATE
     )
 
 
