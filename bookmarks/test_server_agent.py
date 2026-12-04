@@ -928,7 +928,7 @@ class ServerProgramArgumentsTests(SimpleTestCase):
                 b'<?xml version="1.0"?><plist version="1.0"><key>x</key></plist>'
             )
             self.assertFalse(_plist_program_pinned(plist))
-            # A binary plist is valid; the text reader must not choke on it.
+            # A binary plist is valid and its arguments are read.
             import plistlib
 
             from app.server_agent import _plist_program_arguments
@@ -936,7 +936,7 @@ class ServerProgramArgumentsTests(SimpleTestCase):
             plist.write_bytes(
                 plistlib.dumps({"ProgramArguments": ["/x"]}, fmt=plistlib.FMT_BINARY)
             )
-            self.assertIsNone(_plist_program_arguments(plist))
+            self.assertEqual(_plist_program_arguments(plist), ["/x"])
 
     def test_a_path_with_a_placeholder_token_comes_out_unchanged(self) -> None:
         from app.server_agent import _plist_program_arguments, format_agent_plist
@@ -956,6 +956,35 @@ class ServerProgramArgumentsTests(SimpleTestCase):
             self.assertEqual(
                 _plist_program_arguments(plist), [program, "--port", "8123"]
             )
+
+    def test_an_explicit_program_equal_to_the_pin_keeps_the_pin(self) -> None:
+        from app.server_agent import (
+            AGENT_LABEL,
+            _choose_program,
+            format_agent_plist,
+        )
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            pinned_program = _write_executable(home / "checkout" / "bunnify-server")
+            other = _write_executable(home / "pipx" / "bunnify-server")
+            plist = home / f"{AGENT_LABEL}.plist"
+            plist.write_text(
+                format_agent_plist(
+                    home=home,
+                    program_arguments=[str(pinned_program), "--port", "8123"],
+                    pinned=True,
+                ),
+                encoding="utf-8",
+            )
+            same = _choose_program(
+                [str(pinned_program)], plist=plist, err=lambda _m: None, environ={}
+            )
+            self.assertEqual(same, ([str(pinned_program)], True))
+            different = _choose_program(
+                [str(other)], plist=plist, err=lambda _m: None, environ={}
+            )
+            self.assertEqual(different, ([str(other)], False))
 
     def test_keeping_a_pin_that_differs_says_so(self) -> None:
         from app.server_agent import (

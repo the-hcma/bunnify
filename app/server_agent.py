@@ -535,6 +535,13 @@ def _parse_install_args(rest: Sequence[str]) -> _InstallOptions:
 def _plist_program_arguments(plist: Path) -> list[str] | None:
     if not plist.is_file():
         return None
+    parsed = _plist_dict(plist)
+    if parsed is not None:
+        arguments = parsed.get("ProgramArguments")
+        if isinstance(arguments, list) and all(isinstance(a, str) for a in arguments):
+            return [str(a) for a in arguments] or None
+    # Not a parseable plist (or no usable ProgramArguments): fall back to the
+    # tolerant text scan, which still understands a hand-edited XML file.
     try:
         text = plist.read_text(encoding="utf-8")
     except OSError, UnicodeDecodeError:
@@ -675,7 +682,14 @@ def _choose_program(
     ``BUNNIFY_SERVER_PROGRAM=auto`` clears it.
     """
     if program is not None:
-        return _resolve_program_arguments(program), False
+        resolved = _resolve_program_arguments(program)
+        # An explicit program that is the one already pinned keeps the pin
+        # (a restart of the same executable must not silently unpin it).
+        previous = _plist_program_arguments(plist) if resolved else None
+        same = bool(
+            resolved and previous and previous[0] == resolved[0]
+        ) and _plist_program_pinned(plist)
+        return resolved, same
     env = os.environ if environ is None else environ
     setting = env.get(PROGRAM_ENV_VAR)
     if setting == PROGRAM_AUTO:
@@ -701,12 +715,18 @@ def _choose_program(
     return server_program_arguments(environ=env), False
 
 
-def _plist_program_pinned(plist: Path) -> bool:
+def _plist_dict(plist: Path) -> dict[str, object] | None:
+    """The plist as a dict (XML or binary), or None for anything unparseable."""
     try:
         data = plistlib.loads(plist.read_bytes())
-    except Exception:  # any parser failure just means: not pinned
-        return False
-    return isinstance(data, dict) and data.get(_PINNED_KEY) is True
+    except Exception:  # any parser failure just means: no usable plist
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _plist_program_pinned(plist: Path) -> bool:
+    data = _plist_dict(plist)
+    return data is not None and data.get(_PINNED_KEY) is True
 
 
 def _resolve_program_arguments(
