@@ -97,14 +97,9 @@ def install_agent(
     port: int = DEFAULT_PORT,
     print_err: Callable[[str], None] | None = None,
     program: Path | Sequence[str] | None = None,
-    clear_pin: bool = False,
     timeout_s: float = HEALTH_TIMEOUT_S,
 ) -> int:
-    """Write the LaunchAgent, bootstrap it, and wait until /health succeeds.
-
-    ``clear_pin`` drops a recorded program pin (an explicit request to follow
-    this install, like ``BUNNIFY_SERVER_PROGRAM=auto``).
-    """
+    """Write the LaunchAgent, bootstrap it, and wait until /health succeeds."""
     err = print_err or _print_err
     if not _is_darwin(platform):
         err(NOT_MACOS_MESSAGE)
@@ -114,7 +109,7 @@ def install_agent(
         return 1
     root = home if home is not None else Path.home()
     program_argv, pinned = _choose_program(
-        program, plist=agent_plist_path(home=root), err=err, clear_pin=clear_pin
+        program, plist=agent_plist_path(home=root), err=err
     )
     if program_argv is None:
         err(f"{COMMAND_NAME}: could not find the bunnify-server binary on PATH.")
@@ -679,7 +674,6 @@ def _choose_program(
     plist: Path,
     err: Callable[[str], None],
     environ: Mapping[str, str] | None = None,
-    clear_pin: bool = False,
 ) -> tuple[list[str] | None, bool]:
     """Pick the agent's program and say whether the choice is pinned.
 
@@ -689,8 +683,6 @@ def _choose_program(
     """
     if program is not None:
         resolved = _resolve_program_arguments(program)
-        if clear_pin:
-            return resolved, False
         # An explicit program that is the one already pinned keeps the pin
         # (a restart of the same executable must not silently unpin it).
         previous = _plist_program_arguments(plist) if resolved else None
