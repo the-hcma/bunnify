@@ -802,6 +802,115 @@ class ServerProgramArgumentsTests(SimpleTestCase):
                 argv = server_program_arguments(environ={}, executable=str(python))
             self.assertEqual(argv, [str(python.resolve()), "-m", "app.server_cli"])
 
+    def test_an_environment_pin_is_recorded_in_the_plist(self) -> None:
+        from app.server_agent import (
+            AGENT_LABEL,
+            PROGRAM_ENV_VAR,
+            _choose_program,
+            _plist_program_pinned,
+            format_agent_plist,
+        )
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            chosen = _write_executable(home / "checkout" / "bunnify-server")
+            plist = home / f"{AGENT_LABEL}.plist"
+            argv, pinned = _choose_program(
+                None,
+                plist=plist,
+                err=lambda _m: None,
+                environ={PROGRAM_ENV_VAR: str(chosen)},
+            )
+            self.assertEqual((argv, pinned), ([str(chosen)], True))
+            plist.write_text(
+                format_agent_plist(
+                    home=home, program_arguments=argv or [], pinned=True
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(_plist_program_pinned(plist))
+
+    def test_a_pin_survives_an_upgrade_that_does_not_set_the_variable(self) -> None:
+        from app.server_agent import (
+            AGENT_LABEL,
+            _choose_program,
+            format_agent_plist,
+        )
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            pinned_program = _write_executable(home / "checkout" / "bunnify-server")
+            plist = home / f"{AGENT_LABEL}.plist"
+            plist.write_text(
+                format_agent_plist(
+                    home=home,
+                    program_arguments=[str(pinned_program), "--port", "8123"],
+                    pinned=True,
+                ),
+                encoding="utf-8",
+            )
+            argv, pinned = _choose_program(
+                None, plist=plist, err=lambda _m: None, environ={}
+            )
+            self.assertEqual((argv, pinned), ([str(pinned_program)], True))
+
+    def test_auto_clears_the_pin(self) -> None:
+        from app.server_agent import (
+            AGENT_LABEL,
+            PROGRAM_AUTO,
+            PROGRAM_ENV_VAR,
+            _choose_program,
+            format_agent_plist,
+        )
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            pinned_program = _write_executable(home / "checkout" / "bunnify-server")
+            discovered = _write_executable(home / "pipx" / "bunnify-server")
+            plist = home / f"{AGENT_LABEL}.plist"
+            plist.write_text(
+                format_agent_plist(
+                    home=home, program_arguments=[str(pinned_program)], pinned=True
+                ),
+                encoding="utf-8",
+            )
+            with patch("app.server_agent.shutil.which", return_value=str(discovered)):
+                argv, pinned = _choose_program(
+                    None,
+                    plist=plist,
+                    err=lambda _m: None,
+                    environ={PROGRAM_ENV_VAR: PROGRAM_AUTO},
+                )
+            self.assertFalse(pinned)
+            self.assertNotEqual(argv, [str(pinned_program)])
+
+    def test_a_missing_pinned_program_falls_back_and_says_so(self) -> None:
+        from app.server_agent import (
+            AGENT_LABEL,
+            _choose_program,
+            format_agent_plist,
+        )
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            gone = home / "checkout" / "bunnify-server"
+            discovered = _write_executable(home / "pipx" / "bunnify-server")
+            plist = home / f"{AGENT_LABEL}.plist"
+            plist.write_text(
+                format_agent_plist(
+                    home=home, program_arguments=[str(gone)], pinned=True
+                ),
+                encoding="utf-8",
+            )
+            messages: list[str] = []
+            with patch("app.server_agent.shutil.which", return_value=str(discovered)):
+                argv, pinned = _choose_program(
+                    None, plist=plist, err=messages.append, environ={}
+                )
+            self.assertFalse(pinned)
+            self.assertIsNotNone(argv)
+            self.assertIn("pinned program", "\n".join(messages))
+
     def test_upgrade_says_when_the_program_changed(self) -> None:
         from app.server_agent import AGENT_LABEL, format_agent_plist, upgrade_agent
 
