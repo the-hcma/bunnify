@@ -32,4 +32,4 @@ Add a `[[url_rules]]` entry to `config.toml` (see "Routing links with `url_rules
 
 ## Showing links to the user
 
-A plain link printed in chat opens in whichever browser the system default is. When Bunnify Links is the default and a rule covers the URL, it lands in the right profile; otherwise give the user the matching bunnify shortcut as well, and say which profile the plain link needs.
+A plain link printed in chat opens in whichever browser the system default is. When Bunnify Links is the default and a rule covers the URL, it can land in the right profile, but a rule that names only a browser (no profile, and no `default_browser_profile`) opens that browser's last-used profile. For a profile-specific URL, confirm the intended browser and profile with `bunnify route --dry-run <url>` before relying on the plain link; otherwise give the user the matching bunnify shortcut as well, and say which profile the plain link needs.
