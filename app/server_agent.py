@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 from xml.sax.saxutils import escape
 
 from app.client import check_health
@@ -683,6 +684,13 @@ def _choose_program(
     if _plist_program_pinned(plist):
         previous = _plist_program_arguments(plist)
         if previous and _program_launch_target_ok(Path(previous[0])):
+            discovered = server_program_arguments(environ=env)
+            if discovered and discovered[0] != previous[0]:
+                err(
+                    f"{COMMAND_NAME}: keeping the pinned program {previous[0]} "
+                    f"(this install would use {discovered[0]}); "
+                    f"set {PROGRAM_ENV_VAR}={PROGRAM_AUTO} to follow this install."
+                )
             return [previous[0]], True
         err(
             f"{COMMAND_NAME}: the pinned program {previous[0] if previous else '?'} "
@@ -695,9 +703,9 @@ def _choose_program(
 def _plist_program_pinned(plist: Path) -> bool:
     try:
         data = plistlib.loads(plist.read_bytes())
-    except OSError, ValueError, plistlib.InvalidFileException:
+    except OSError, ValueError, plistlib.InvalidFileException, ExpatError:
         return False
-    return data.get(_PINNED_KEY) is True
+    return isinstance(data, dict) and data.get(_PINNED_KEY) is True
 
 
 def _resolve_program_arguments(

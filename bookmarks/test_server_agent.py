@@ -911,6 +911,47 @@ class ServerProgramArgumentsTests(SimpleTestCase):
             self.assertIsNotNone(argv)
             self.assertIn("pinned program", "\n".join(messages))
 
+    def test_a_broken_plist_is_not_pinned(self) -> None:
+        from app.server_agent import _plist_program_pinned
+
+        with TemporaryDirectory() as tmp:
+            plist = Path(tmp) / "agent.plist"
+            plist.write_text("<?xml version='1.0'?><plist><dict>", encoding="utf-8")
+            self.assertFalse(_plist_program_pinned(plist))
+            plist.write_bytes(
+                b'<?xml version="1.0"?><plist version="1.0"><array/></plist>'
+            )
+            self.assertFalse(_plist_program_pinned(plist))
+            self.assertFalse(_plist_program_pinned(Path(tmp) / "missing.plist"))
+
+    def test_keeping_a_pin_that_differs_says_so(self) -> None:
+        from app.server_agent import (
+            AGENT_LABEL,
+            _choose_program,
+            format_agent_plist,
+        )
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            pinned_program = _write_executable(home / "checkout" / "bunnify-server")
+            discovered = _write_executable(home / "pipx" / "bunnify-server")
+            plist = home / f"{AGENT_LABEL}.plist"
+            plist.write_text(
+                format_agent_plist(
+                    home=home, program_arguments=[str(pinned_program)], pinned=True
+                ),
+                encoding="utf-8",
+            )
+            messages: list[str] = []
+            with patch("app.server_agent.shutil.which", return_value=str(discovered)):
+                argv, pinned = _choose_program(
+                    None, plist=plist, err=messages.append, environ={}
+                )
+            self.assertEqual((argv, pinned), ([str(pinned_program)], True))
+            text = "\n".join(messages)
+            self.assertIn("keeping the pinned program", text)
+            self.assertIn("BUNNIFY_SERVER_PROGRAM=auto", text)
+
     def test_upgrade_says_when_the_program_changed(self) -> None:
         from app.server_agent import AGENT_LABEL, format_agent_plist, upgrade_agent
 
