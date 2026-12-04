@@ -4967,7 +4967,13 @@ class ConfigUnitTests(TestCase):
         self.assertEqual(status, "delegated")
         self.assertEqual(
             runner.call_args.args[0],
-            [str(app), "--env-file", "/cfg/config.toml", "--refresh-agents", "all"],
+            [
+                str(app),
+                "--env-file",
+                str(Path("/cfg/config.toml")),
+                "--refresh-agents",
+                "all",
+            ],
         )
 
     def test_failed_refresh_fails_the_upgrade_and_skips_recovery(self) -> None:
@@ -4994,6 +5000,40 @@ class ConfigUnitTests(TestCase):
         self.assertNotEqual(result.exit_code, 0, result.output)
         self.assertIn("agent refresh failed", result.output)
         coherence.assert_not_called()
+
+    def test_failed_refresh_stops_before_the_reconfigure_setup(self) -> None:
+        import subprocess
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+
+        from app.cli import run_upgrade
+        from app.client import ClientError
+        from app.theme import Theme
+
+        done = subprocess.CompletedProcess(["pipx"], 0, "", "")
+        prefs = MagicMock(base_url="http://localhost:8000")
+        with (
+            patch("app.cli.sys.platform", "darwin"),
+            patch("app.cli.is_source_checkout", return_value=False),
+            patch("app.cli.macos_extra_installed", return_value=False),
+            patch("app.cli._pypi_latest_version", return_value="0.5.0"),
+            patch("app.cli._pipx_bunnify_path", return_value=Path("/nope/bunnify")),
+            patch("app.cli._read_executable_build", return_value="0.5.0 (new)"),
+            patch("app.cli.load_preferences", return_value=prefs),
+            patch("app.cli.format_server_preferences_summary", return_value=[]),
+            patch("app.cli._refresh_macos_launch_agents", return_value=False),
+            patch("app.cli._report_post_upgrade_coherence"),
+            patch("app.cli.run_setup") as setup,
+        ):
+            with self.assertRaises(ClientError):
+                run_upgrade(
+                    print_fn=lambda _m: None,
+                    pipx_bin="/usr/bin/pipx",
+                    prompt_fn=lambda _p: "n",  # decline "Keep this configuration?"
+                    run_fn=lambda *_a, **_k: done,
+                    theme=Theme(enabled=False),
+                )
+        setup.assert_not_called()
 
     def test_refresh_falls_back_in_process_without_an_upgraded_binary(self) -> None:
         from pathlib import Path

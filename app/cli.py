@@ -894,6 +894,13 @@ def run_upgrade(
             upgraded_build=after_pipx,
             env_path=env_path,
         )
+    if not agents_refreshed:
+        # Setup can install or restart agents with this process's half-replaced
+        # modules, so stop here; the next `bunnify upgrade` finishes the job.
+        raise ClientError(
+            "The package was upgraded, but the agent refresh failed. "
+            "Run: bunnify upgrade"
+        )
     if reconfigure_after_upgrade:
         log(colors.dim("Opening setup to reconfigure…"))
         try:
@@ -908,11 +915,6 @@ def run_upgrade(
             # Package upgrade already succeeded; do not fail the CLI on setup abort.
             log(colors.warn(f"Setup after upgrade did not finish: {exc}"))
             log(colors.dim("Run `bunnify setup` when ready to reconfigure."))
-    if not agents_refreshed:
-        raise ClientError(
-            "The package was upgraded, but the agent refresh failed. "
-            "Run: bunnify upgrade"
-        )
 
 
 def _spotty_bunny_agent_installed() -> bool:
