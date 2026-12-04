@@ -1706,7 +1706,7 @@ def _refresh_agents_in_process(
             include_spotty=include_spotty, print_fn=print_fn, theme=theme
         )
     if sys.platform == "win32" and include_spotty:
-        _refresh_windows_spotty_bunny_task(print_fn=print_fn, theme=theme)
+        return _refresh_windows_spotty_bunny_task(print_fn=print_fn, theme=theme)
     return True
 
 
@@ -1773,12 +1773,13 @@ def _refresh_macos_launch_agents(
 
 def _refresh_windows_spotty_bunny_task(
     *, print_fn: Callable[[str], None], theme: Theme
-) -> None:
+) -> bool:
     """Rewrite and restart the Spotty Bunny Scheduled Task after a pipx
     upgrade -- the Windows counterpart of the Spotty Bunny half of
     :func:`_refresh_macos_launch_agents`. There is no Windows equivalent
     of the Bunnify server LaunchAgent refresh (no server-as-a-service
     feature on Windows yet), so only Spotty Bunny is handled here.
+    Returns ``False`` when the refresh failed (an absent task is a success).
     """
     from app.spotty_bunny_agent_win32 import (
         is_agent_installed as spotty_agent_installed,
@@ -1788,18 +1789,19 @@ def _refresh_windows_spotty_bunny_task(
     )
 
     if not spotty_agent_installed():
-        return
+        return True
     print_fn(theme.dim("Refreshing Spotty Bunny Scheduled Task…"))
     code = upgrade_spotty_agent(print_err=print_fn)
     if code == 0:
         print_fn(theme.ok("✓ Spotty Bunny Scheduled Task refreshed"))
-    else:
-        print_fn(
-            theme.warn(
-                "Spotty Bunny Scheduled Task refresh failed; "
-                "run: bunnify spotty-bunny upgrade"
-            )
+        return True
+    print_fn(
+        theme.warn(
+            "Spotty Bunny Scheduled Task refresh failed; "
+            "run: bunnify spotty-bunny upgrade"
         )
+    )
+    return False
 
 
 def _retry_requested(prompt_fn: Callable[[str], str], message: str) -> bool:

@@ -4856,6 +4856,30 @@ class ConfigUnitTests(TestCase):
         in_process.assert_called_once()
         self.assertEqual(lines, [])
 
+    def test_windows_refresh_failure_is_propagated(self) -> None:
+        from unittest.mock import patch
+
+        from app.cli import _refresh_agents_in_process
+        from app.theme import Theme
+
+        for refreshed in (True, False):
+            with self.subTest(refreshed=refreshed):
+                with (
+                    patch("app.cli.sys.platform", "win32"),
+                    patch(
+                        "app.cli._refresh_windows_spotty_bunny_task",
+                        return_value=refreshed,
+                    ),
+                ):
+                    self.assertIs(
+                        _refresh_agents_in_process(
+                            include_spotty=True,
+                            print_fn=lambda _m: None,
+                            theme=Theme(enabled=False),
+                        ),
+                        refreshed,
+                    )
+
     def test_refresh_falls_back_in_process_without_an_upgraded_binary(self) -> None:
         from pathlib import Path
         from unittest.mock import MagicMock, patch
