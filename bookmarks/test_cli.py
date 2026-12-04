@@ -5217,6 +5217,7 @@ class ConfigUnitTests(TestCase):
         self.assertEqual(install.call_args.kwargs["port"], 8123)
         # No mismatch was confirmed, so an existing pin is left to install_agent.
         self.assertIsNone(install.call_args.kwargs["program"])
+        self.assertFalse(install.call_args.kwargs["clear_pin"])
 
     def test_ensure_local_server_for_setup_installs_when_port_free(self) -> None:
         from pathlib import Path
@@ -5292,6 +5293,7 @@ class ConfigUnitTests(TestCase):
         self.assertEqual(install.call_args.kwargs["port"], 8123)
         # A confirmed restart follows this CLI's install, not a pinned program.
         self.assertIsNotNone(install.call_args.kwargs["program"])
+        self.assertTrue(install.call_args.kwargs["clear_pin"])
         self.assertTrue(any("older than this CLI" in line for line in messages))
 
     def test_upgrade_errors_when_pipx_missing(self) -> None:

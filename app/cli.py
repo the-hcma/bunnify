@@ -1301,6 +1301,7 @@ def _ensure_local_server_for_setup(
     ask = prompt_fn or input
     health = fetch_health(base_url)
     program: list[str] | None = None
+    clear_pin = False
     if health.ok:
         if builds_match(health):
             if is_agent_installed():
@@ -1325,6 +1326,7 @@ def _ensure_local_server_for_setup(
             # Confirmed: run this CLI's build, even when the agent is pinned
             # to another program (restarting that one keeps the mismatch).
             program = server_program_arguments(environ={PROGRAM_ENV_VAR: PROGRAM_AUTO})
+            clear_pin = True
 
     agent_pid_dir = launchd_pid_dir()
     messages: list[str] = []
@@ -1339,6 +1341,7 @@ def _ensure_local_server_for_setup(
         port=chosen,
         print_err=capture,
         program=program,
+        clear_pin=clear_pin,
         timeout_s=60,
     )
     if code != 0:
@@ -1833,6 +1836,7 @@ def _restart_local_server_if_build_mismatch(
                 program=server_program_arguments(
                     environ={PROGRAM_ENV_VAR: PROGRAM_AUTO}
                 ),
+                clear_pin=True,
                 timeout_s=60,
             )
             if code != 0:
