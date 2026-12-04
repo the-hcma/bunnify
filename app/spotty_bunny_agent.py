@@ -80,6 +80,10 @@ LINKS_NO_DEFAULT_WARNING = (
     "no rule matches will not open (routing never uses the system default). "
     "Run: bunnify browsers default"
 )
+LINKS_BROKEN_HINT = (
+    f"Fix: upgrade bunnify if it is older than the release with `route`, then run "
+    f"{COMMAND_NAME} links install."
+)
 LINKS_USAGE = f"usage: {COMMAND_NAME} links [status|install|uninstall]"
 CHORD_RETRY_HINT = f"""\
 {COMMAND_NAME}: the overlay may need a fresh launchd process after granting
@@ -560,9 +564,12 @@ def links_command(
     root = home if home is not None else Path.home()
     binary = program if program is not None else spotty_bunny_program()
     if action == "status":
-        for line in _link_handler_lines(binary, home=root, default_id=link_default_id):
+        lines = _link_handler_lines(
+            binary, home=root, default_id=link_default_id, run=link_run
+        )
+        for line in lines:
             out(line)
-        return 0
+        return 1 if any(line.startswith("problem:") for line in lines) else 0
     if action == "uninstall":
         try:
             removed = uninstall_handler_app(home=root, run=link_run)
@@ -731,8 +738,14 @@ def status_agent(
     probe_tcc: TccFn | None = None,
     program: Path | None = None,
     link_default_id: Callable[[], str | None] | None = None,
+    link_run: RunFn | None = None,
 ) -> int:
-    """Print agent, process, log, version, and TCC state. Exit 0 if healthy."""
+    """Print agent, process, log, version, and TCC state. Exit 0 if healthy.
+
+    The link handler app is reported too (a broken one prints a ``problem:``
+    line), but it is optional and does not change this exit code: the service
+    itself is what this command is about. ``links status`` exits 1 for it.
+    """
     err = print_err or _print_err
     out = print_fn or print
     if not _is_darwin(platform):
@@ -794,7 +807,9 @@ def status_agent(
     out(f"version: {build_version()}")
     out(f"accessibility: {accessibility}")
     out(f"input_monitoring: {input_monitoring}")
-    for line in _link_handler_lines(binary, home=root, default_id=link_default_id):
+    for line in _link_handler_lines(
+        binary, home=root, default_id=link_default_id, run=link_run
+    ):
         out(line)
     health = read_spotty_bunny_health()
     if health is None:
@@ -949,14 +964,21 @@ def _link_handler_lines(
     *,
     home: Path,
     default_id: Callable[[], str | None] | None,
+    run: RunFn | None = None,
 ) -> list[str]:
     handler = handler_status(
-        bunnify=_bunnify_beside(binary), home=home, default_id=default_id
+        bunnify=_bunnify_beside(binary), home=home, default_id=default_id, run=run
     )
     if not handler.installed:
         return ["link_handler: not installed"]
-    state = "current" if handler.current else "stale (run upgrade)"
     use = "default browser" if handler.is_default else "not the default browser"
+    if handler.problem:
+        return [
+            f"link_handler: {handler.path} (broken, {use})",
+            f"problem: {handler.problem}; every clicked link would fail.",
+            LINKS_BROKEN_HINT,
+        ]
+    state = "current" if handler.current else "stale (run upgrade)"
     return [f"link_handler: {handler.path} ({state}, {use})"]
 
 
@@ -994,7 +1016,9 @@ def _sync_link_handler(
         err(f"{COMMAND_NAME}: warning: link handler app not installed: {exc}")
         return False
     err(f"{COMMAND_NAME}: link handler app {path}")
-    if not handler_status(bunnify=bunnify, home=home, default_id=default_id).is_default:
+    if not handler_status(
+        bunnify=bunnify, home=home, default_id=default_id, check_bunnify=False
+    ).is_default:
         err(LINKS_DEFAULT_HINT)
     try:
         configured = load_default_browser() is not None

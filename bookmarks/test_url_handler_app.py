@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import plistlib
+import sys
 import tempfile
 import threading
+import unittest
 from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock, skipIf
@@ -80,6 +82,7 @@ class _HomeCase(SimpleTestCase):
         self.bunnify = self.home / "bin" / "bunnify"
         self.bunnify.parent.mkdir()
         self.bunnify.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.bunnify.chmod(0o755)
         self.tools = _FakeTools()
 
     def info(self) -> dict[str, object]:
@@ -354,11 +357,64 @@ class UninstallTests(_HomeCase):
 
 class StatusTests(_HomeCase):
     def status(self, **kwargs: object):
+        kwargs.setdefault("run", self.tools)
         return handler_status(
             home=self.home,
             default_id=lambda: None,
             **kwargs,  # type: ignore[arg-type]
         )
+
+    def _rebake(self, value: str | None) -> None:
+        path = (
+            self.home / "Applications" / "Bunnify Links.app" / "Contents" / "Info.plist"
+        )
+        info = self.info()
+        if value is None:
+            info.pop("BunnifyLinksBunnify", None)
+        else:
+            info["BunnifyLinksBunnify"] = value
+        with path.open("wb") as handle:
+            plistlib.dump(info, handle)
+
+    def test_a_healthy_app_has_no_problem(self) -> None:
+        self.install()
+        self.assertIsNone(self.status(bunnify=self.bunnify).problem)
+
+    def test_a_missing_bunnify_is_a_problem(self) -> None:
+        self.install()
+        self._rebake(str(self.home / "gone" / "bunnify"))
+        self.assertIn("no longer exists", self.status().problem or "")
+
+    @unittest.skipIf(sys.platform == "win32", "Windows has no executable bit")
+    def test_a_bunnify_that_is_not_executable_is_a_problem(self) -> None:
+        self.install()
+        self.bunnify.chmod(0o644)
+        self.assertIn("not executable", self.status().problem or "")
+
+    def test_a_bunnify_without_route_is_a_problem(self) -> None:
+        self.install()
+        self.tools.route_supported = False
+        self.assertIn("no `bunnify route` command", self.status().problem or "")
+
+    def test_a_failing_help_check_is_a_problem(self) -> None:
+        self.install()
+        self.tools.probe_exit = 3
+        self.assertIn("failed its --help check (exit 3)", self.status().problem or "")
+
+    def test_an_app_that_records_no_bunnify_is_a_problem(self) -> None:
+        self.install()
+        self._rebake(None)
+        self.assertIn("does not record which bunnify", self.status().problem or "")
+
+    def test_the_check_can_be_skipped_and_then_runs_nothing(self) -> None:
+        self.install()
+        self.tools.probes.clear()
+        self.assertIsNone(self.status(check_bunnify=False).problem)
+        self.assertEqual(self.tools.probes, [])
+
+    def test_a_missing_app_has_no_problem_and_runs_nothing(self) -> None:
+        self.assertIsNone(self.status().problem)
+        self.assertEqual(self.tools.probes, [])
 
     def test_not_installed(self) -> None:
         status = self.status()
@@ -396,7 +452,9 @@ class StatusTests(_HomeCase):
         ):
             with self.subTest(identifier):
                 status = handler_status(
-                    home=self.home, default_id=lambda i=identifier: i
+                    home=self.home,
+                    default_id=lambda i=identifier: i,
+                    check_bunnify=False,
                 )
                 self.assertIs(status.is_default, expected)
 
