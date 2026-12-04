@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import plistlib
+import sys
 import tempfile
+import unittest
 from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
@@ -55,6 +57,7 @@ class _Case(SimpleTestCase):
         self.program.write_text("#!/bin/sh\n", encoding="utf-8")
         self.bunnify = bin_dir / "bunnify"
         self.bunnify.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.bunnify.chmod(0o755)
         self.tools = _Tools()
         self.err: list[str] = []
         self.out: list[str] = []
@@ -137,6 +140,61 @@ class LinksCommandTests(_Case):
         self.out.clear()
         self.links("status", link_default_id=lambda: BUNDLE_ID)
         self.assertIn("current, default browser", self.out[0])
+
+    def test_status_says_so_when_the_baked_bunnify_is_gone(self) -> None:
+        self.links("install")
+        self.bunnify.unlink()
+        self.out.clear()
+        self.assertEqual(self.links("status"), 1)
+        self.assertIn("broken", self.out[0])
+        self.assertTrue(
+            any(
+                line.startswith("problem:") and "no longer exists" in line
+                for line in self.out
+            )
+        )
+        self.assertTrue(any(line.startswith("Fix:") for line in self.out))
+
+    def test_status_says_so_when_the_baked_bunnify_has_no_route(self) -> None:
+        self.links("install")
+        self.tools.route_supported = False
+        self.out.clear()
+        self.assertEqual(self.links("status"), 1)
+        self.assertIn("broken", self.out[0])
+        self.assertTrue(any("no `bunnify route` command" in line for line in self.out))
+
+    @unittest.skipIf(sys.platform == "win32", "Windows has no executable bit")
+    def test_status_says_so_when_the_baked_bunnify_is_not_executable(self) -> None:
+        self.links("install")
+        self.bunnify.chmod(0o644)
+        self.out.clear()
+        self.assertEqual(self.links("status"), 1)
+        self.assertTrue(any("not executable" in line for line in self.out))
+
+    def test_status_says_so_when_the_baked_bunnify_fails_its_help_check(self) -> None:
+        self.links("install")
+        failing = mock.Mock(return_value=(3, "boom"))
+        self.out.clear()
+        code = links_command(
+            ["status"],
+            home=self.home,
+            link_default_id=lambda: None,
+            link_run=failing,
+            platform="darwin",
+            print_err=self.err.append,
+            print_fn=self.out.append,
+            program=self.program,
+        )
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            any("failed its --help check (exit 3)" in line for line in self.out)
+        )
+
+    def test_a_healthy_app_still_exits_zero(self) -> None:
+        self.links("install")
+        self.out.clear()
+        self.assertEqual(self.links("status"), 0)
+        self.assertFalse(any(line.startswith("problem:") for line in self.out))
 
     def test_uninstall_removes_it_and_is_quiet_when_absent(self) -> None:
         self.links("install")

@@ -58,6 +58,8 @@ class HandlerStatus:
     is_default: bool
     bunnify: str | None = None
     """The ``bunnify`` executable the installed app runs, when it is installed."""
+    problem: str | None = None
+    """Why the installed app cannot route links, when its ``bunnify`` is unusable."""
 
 
 LOCK_NAME = ".bunnify-links.lock"
@@ -89,6 +91,7 @@ RunFn = Callable[[Sequence[str]], tuple[int, str]]
 
 
 TOOL_TIMEOUT_S = 60
+PROBE_TIMEOUT_S = 10
 
 
 def build_script(bunnify: str, env: Mapping[str, str] | None = None) -> str:
@@ -146,11 +149,15 @@ def handler_status(
     bunnify: Path | None = None,
     default_id: Callable[[], str | None] | None = None,
     home: Path | None = None,
+    run: RunFn | None = None,
 ) -> HandlerStatus:
     """Report the installed app. ``current`` means it matches this build.
 
     ``bunnify`` is the executable it should run: an app built for another one
     (the install moved, a different pipx environment) is not current.
+    ``problem`` says when the ``bunnify`` the app runs is gone, not runnable or
+    too old to have ``route``, so every click would fail even though the app
+    itself looks current.
     """
     path = handler_app_path(home=home)
     plist = _read_info(path)
@@ -168,6 +175,7 @@ def handler_status(
         current=current,
         is_default=bool(identifier) and str(identifier).lower() == BUNDLE_ID,
         bunnify=baked,
+        problem=_baked_problem(baked, run or _probe_run) if installed else None,
     )
 
 
@@ -241,14 +249,40 @@ def _applescript_string(text: str) -> str:
     return text.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def _baked_problem(baked: str | None, runner: RunFn) -> str | None:
+    """Why the ``bunnify`` the app runs cannot route links, or ``None`` when it can."""
+    if not baked:
+        return "the app does not record which bunnify it runs"
+    path = Path(baked)
+    if not path.is_file():
+        return f"the bunnify it runs no longer exists: {path}"
+    if not os.access(path, os.X_OK):
+        return f"the bunnify it runs is not executable: {path}"
+    code, output = runner([str(path), "--help"])
+    if code != 0:
+        return f"the bunnify it runs failed its --help check (exit {code}): {path}"
+    if ROUTE_HELP_MARKER not in output:
+        return f"the bunnify it runs has no `bunnify route` command (too old): {path}"
+    return None
+
+
 def _default_run(argv: Sequence[str]) -> tuple[int, str]:
+    return _run_with_timeout(argv, TOOL_TIMEOUT_S)
+
+
+def _probe_run(argv: Sequence[str]) -> tuple[int, str]:
+    """A quick run for status checks, which must not hang on a broken program."""
+    return _run_with_timeout(argv, PROBE_TIMEOUT_S)
+
+
+def _run_with_timeout(argv: Sequence[str], timeout: float) -> tuple[int, str]:
     try:
         completed = subprocess.run(
             list(argv),
             capture_output=True,
             check=False,
             text=True,
-            timeout=TOOL_TIMEOUT_S,
+            timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return 1, str(exc)
