@@ -870,14 +870,14 @@ def run_upgrade(
             "This process is still the checkout. Use the pipx path above "
             "(after `pipx ensurepath`) for the upgraded app."
         )
-    if refresh_launch_agents and sys.platform == "darwin":
-        _refresh_macos_launch_agents(
+    if refresh_launch_agents and sys.platform in ("darwin", "win32"):
+        _refresh_agents_after_upgrade(
+            pipx_app=pipx_app,
             include_spotty=refresh_launch_agents is True,
+            runner=runner,
             print_fn=log,
             theme=colors,
         )
-    elif refresh_launch_agents is True and sys.platform == "win32":
-        _refresh_windows_spotty_bunny_task(print_fn=log, theme=colors)
     _report_post_upgrade_coherence(
         print_fn=log,
         theme=colors,
@@ -1635,13 +1635,80 @@ def _read_executable_build(executable: Path) -> str | None:
     return _parse_version_line(completed.stdout or "")
 
 
+REFRESH_AGENTS_TIMEOUT_S = 300
+
+
+def _refresh_agents_after_upgrade(
+    *,
+    pipx_app: Path | None,
+    include_spotty: bool,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+    print_fn: Callable[[str], None],
+    theme: Theme,
+) -> None:
+    """Refresh the agents with the upgraded ``bunnify``, in its own process.
+
+    pipx has just replaced the files this process was loaded from, so importing
+    more of the package here mixes old and new modules (an ``ImportError`` the
+    moment a release adds a name that an already-imported module needs). The
+    upgraded binary imports everything fresh. With no upgraded binary to hand
+    over to, refresh in this process as before.
+    """
+    mode = "all" if include_spotty else "server"
+    if pipx_app is not None and pipx_app.is_file():
+        try:
+            completed = runner(
+                [str(pipx_app), "--refresh-agents", mode],
+                capture_output=True,
+                check=False,
+                text=True,
+                timeout=REFRESH_AGENTS_TIMEOUT_S,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            print_fn(
+                theme.warn(
+                    f"Could not run the upgraded bunnify to refresh the agents "
+                    f"({exc}). Run: bunnify upgrade"
+                )
+            )
+            return
+        for stream in (completed.stdout, completed.stderr):
+            for line in (stream or "").splitlines():
+                print_fn(line)
+        if completed.returncode != 0:
+            print_fn(
+                theme.warn("The agent refresh did not finish. Run: bunnify upgrade")
+            )
+        return
+    _refresh_agents_in_process(
+        include_spotty=include_spotty, print_fn=print_fn, theme=theme
+    )
+
+
+def _refresh_agents_in_process(
+    *, include_spotty: bool, print_fn: Callable[[str], None], theme: Theme
+) -> bool:
+    """Refresh the agents of this platform; ``False`` when one refresh failed."""
+    if sys.platform == "darwin":
+        return _refresh_macos_launch_agents(
+            include_spotty=include_spotty, print_fn=print_fn, theme=theme
+        )
+    if sys.platform == "win32" and include_spotty:
+        _refresh_windows_spotty_bunny_task(print_fn=print_fn, theme=theme)
+    return True
+
+
 def _refresh_macos_launch_agents(
     *,
     include_spotty: bool,
     print_fn: Callable[[str], None],
     theme: Theme,
-) -> None:
-    """Rewrite and bounce installed LaunchAgents after a local pipx upgrade."""
+) -> bool:
+    """Rewrite and bounce installed LaunchAgents after a local pipx upgrade.
+
+    Returns ``False`` when a refresh failed.
+    """
+    ok = True
     from app.server_agent import (
         is_agent_installed as server_agent_installed,
     )
@@ -1658,13 +1725,14 @@ def _refresh_macos_launch_agents(
         if code == 0:
             print_fn(theme.ok("✓ Bunnify server LaunchAgent refreshed"))
         else:
+            ok = False
             print_fn(
                 theme.warn(
                     "Server LaunchAgent refresh failed; run: bunnify-server upgrade"
                 )
             )
     if not include_spotty:
-        return
+        return ok
     from app.spotty_bunny_agent import (
         is_agent_installed as spotty_agent_installed,
     )
@@ -1681,12 +1749,14 @@ def _refresh_macos_launch_agents(
         if code == 0:
             print_fn(theme.ok("✓ Spotty Bunny LaunchAgent refreshed"))
         else:
+            ok = False
             print_fn(
                 theme.warn(
                     "Spotty Bunny LaunchAgent refresh failed; "
                     "run: bunnify spotty-bunny upgrade"
                 )
             )
+    return ok
 
 
 def _refresh_windows_spotty_bunny_task(
@@ -2510,6 +2580,14 @@ def _print_completion_script(
     is_flag=True,
     help="Upgrade the pipx install (also: `bunnify upgrade`).",
 )
+@click.option(
+    "--refresh-agents",
+    "refresh_agents_mode",
+    type=click.Choice(["all", "server"]),
+    default=None,
+    hidden=True,
+    help="Internal: refresh the agents (run by `bunnify upgrade` after pipx).",
+)
 def main(
     shortcut_args: tuple[str, ...],
     base_url_option: str | None,
@@ -2529,6 +2607,7 @@ def main(
     stop_requested: bool,
     status_requested: bool,
     upgrade_requested: bool,
+    refresh_agents_mode: str | None,
 ) -> None:
     """
     Open a Bunnify shortcut in your default browser.
@@ -2674,6 +2753,15 @@ def main(
                 theme=theme,
             )
             return
+        if refresh_agents_mode is not None:
+            # Run by `bunnify upgrade` in the freshly upgraded install, so the
+            # agents are refreshed with the new code in a clean process.
+            refreshed = _refresh_agents_in_process(
+                include_spotty=refresh_agents_mode == "all",
+                print_fn=click.echo,
+                theme=theme,
+            )
+            raise SystemExit(0 if refreshed else 1)
         if upgrade_requested or shortcut_args == ("upgrade",):
             run_upgrade(print_fn=click.echo, theme=theme, env_path=env_file)
             return

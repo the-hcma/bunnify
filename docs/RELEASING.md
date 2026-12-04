@@ -59,7 +59,7 @@ bunnify upgrade
 That prints the version/commit you are running from and the pipx app you
 upgraded to. Bare `pipx upgrade bunnify` also works but does not compare builds.
 On macOS, `bunnify upgrade` refreshes installed server and Spotty Bunny
-LaunchAgents when their plists are present.
+LaunchAgents when their plists are present. The refresh runs in the upgraded `bunnify` (a fresh process, through a hidden `--refresh-agents` option), not in the process that ran the upgrade, so a release that adds an import cannot crash it with half-old, half-new modules.
 
 For runtime configuration and server setup, see
 [Configuration](CONFIG.md) and [Local and remote setup](LOCAL.md).
