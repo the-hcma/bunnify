@@ -4880,7 +4880,7 @@ class ConfigUnitTests(TestCase):
                         refreshed,
                     )
 
-    def test_interactive_refresh_inherits_stdout_and_captures_only_stderr(self) -> None:
+    def test_interactive_refresh_inherits_all_streams(self) -> None:
         import subprocess
         import tempfile
         from pathlib import Path
@@ -4911,7 +4911,8 @@ class ConfigUnitTests(TestCase):
                     )
                     kwargs = runner.call_args.kwargs
                     if tty:
-                        self.assertEqual(kwargs["stderr"], subprocess.PIPE)
+                        self.assertNotIn("stderr", kwargs)
+                        self.assertNotIn("stdout", kwargs)
                         self.assertNotIn("capture_output", kwargs)
                     else:
                         self.assertTrue(kwargs["capture_output"])
@@ -5069,6 +5070,23 @@ class ConfigUnitTests(TestCase):
                     theme=Theme(enabled=False),
                 )
         setup.assert_not_called()
+
+    def test_usage_error_from_a_terminal_run_falls_back_in_process(self) -> None:
+        import subprocess
+
+        from app.cli import _lacks_refresh_option
+
+        self.assertTrue(
+            _lacks_refresh_option(subprocess.CompletedProcess([], 2, None, None))
+        )
+        self.assertFalse(
+            _lacks_refresh_option(subprocess.CompletedProcess([], 1, None, None))
+        )
+        self.assertFalse(
+            _lacks_refresh_option(
+                subprocess.CompletedProcess([], 2, "", "Error: other problem")
+            )
+        )
 
     def test_refresh_falls_back_in_process_without_an_upgraded_binary(self) -> None:
         from pathlib import Path

@@ -1682,16 +1682,15 @@ def _refresh_agents_after_upgrade(
     ran the coherence check itself, ``"in-process"`` when this process did the
     refresh (so the caller runs the coherence check), and ``"failed"``.
 
-    From a terminal the child inherits stdin and stdout, so the guided
-    permission repair (which needs a terminal) still works; only stderr is
-    captured, to recognise an older binary that rejects the option.
+    From a terminal the child inherits stdin, stdout and stderr, so the guided
+    permission repair (which prompts on a terminal) works and its questions
+    show immediately. An older binary that rejects the option is recognised by
+    its usage-error exit code (2), which the child itself never returns.
     """
     mode = "all" if include_spotty else "server"
     if pipx_app is not None and pipx_app.is_file():
         interactive = sys.stdin.isatty() and sys.stdout.isatty()
-        streams: dict[str, Any] = (
-            {"stderr": subprocess.PIPE} if interactive else {"capture_output": True}
-        )
+        streams: dict[str, Any] = {} if interactive else {"capture_output": True}
         try:
             completed = runner(
                 [
@@ -1762,8 +1761,14 @@ def _run_setup_in_upgraded_binary(
 
 
 def _lacks_refresh_option(completed: subprocess.CompletedProcess[str]) -> bool:
-    """Whether the upgraded bunnify rejected ``--refresh-agents`` as unknown."""
-    return completed.returncode == 2 and "--refresh-agents" in (completed.stderr or "")
+    """Whether the upgraded bunnify rejected ``--refresh-agents`` as unknown.
+
+    A usage error exits 2; the stderr text confirms it when it was captured
+    (``None`` from a terminal run, where only the exit code is available).
+    """
+    if completed.returncode != 2:
+        return False
+    return completed.stderr is None or "--refresh-agents" in completed.stderr
 
 
 def _refresh_agents_in_process(
