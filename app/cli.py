@@ -1672,6 +1672,13 @@ def _refresh_agents_after_upgrade(
                 )
             )
             return
+        if _lacks_refresh_option(completed):
+            # An upgraded bunnify older than this option (a checkout run
+            # before the release, a pinned git install): refresh here instead.
+            _refresh_agents_in_process(
+                include_spotty=include_spotty, print_fn=print_fn, theme=theme
+            )
+            return
         for stream in (completed.stdout, completed.stderr):
             for line in (stream or "").splitlines():
                 print_fn(line)
@@ -1683,6 +1690,11 @@ def _refresh_agents_after_upgrade(
     _refresh_agents_in_process(
         include_spotty=include_spotty, print_fn=print_fn, theme=theme
     )
+
+
+def _lacks_refresh_option(completed: subprocess.CompletedProcess[str]) -> bool:
+    """Whether the upgraded bunnify rejected ``--refresh-agents`` as unknown."""
+    return completed.returncode == 2 and "--refresh-agents" in (completed.stderr or "")
 
 
 def _refresh_agents_in_process(

@@ -4825,6 +4825,37 @@ class ConfigUnitTests(TestCase):
                 any("Could not run the upgraded bunnify" in line for line in lines)
             )
 
+    def test_refresh_falls_back_when_the_upgraded_bunnify_lacks_the_option(
+        self,
+    ) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+
+        from app.cli import _refresh_agents_after_upgrade
+        from app.theme import Theme
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "bunnify"
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            lines: list[str] = []
+            runner = MagicMock(
+                return_value=subprocess.CompletedProcess(
+                    [], 2, "", "Error: No such option: --refresh-agents\n"
+                )
+            )
+            with patch("app.cli._refresh_agents_in_process") as in_process:
+                _refresh_agents_after_upgrade(
+                    pipx_app=app,
+                    include_spotty=True,
+                    runner=runner,
+                    print_fn=lines.append,
+                    theme=Theme(enabled=False),
+                )
+        in_process.assert_called_once()
+        self.assertEqual(lines, [])
+
     def test_refresh_falls_back_in_process_without_an_upgraded_binary(self) -> None:
         from pathlib import Path
         from unittest.mock import MagicMock, patch
