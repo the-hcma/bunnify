@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import os
+import plistlib
+import re
 import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
@@ -24,6 +26,9 @@ AGENT_COMMANDS = frozenset({"install", "status", "uninstall", "upgrade"})
 AGENT_LABEL = "com.thehcma.bunnify"
 AGENT_PLIST_NAME = f"{AGENT_LABEL}.plist"
 COMMAND_NAME = "bunnify-server"
+PROGRAM_ENV_VAR = "BUNNIFY_SERVER_PROGRAM"
+PROGRAM_AUTO = "auto"
+_PINNED_KEY = "BunnifyProgramPinned"
 DEFAULT_PORT = 8000
 HEALTH_TIMEOUT_S = 60.0
 LAUNCHCTL_TIMEOUT_S = 10
@@ -58,8 +63,14 @@ def bootout_loaded_agent(
     return True
 
 
-def format_agent_plist(*, home: Path, program_arguments: Sequence[str]) -> str:
-    """Return the LaunchAgent plist for *program_arguments* and *home*."""
+def format_agent_plist(
+    *, home: Path, program_arguments: Sequence[str], pinned: bool = False
+) -> str:
+    """Return the LaunchAgent plist for *program_arguments* and *home*.
+
+    ``pinned`` records that the program was chosen deliberately
+    (``BUNNIFY_SERVER_PROGRAM``), so a later upgrade keeps it.
+    """
     args_xml = "\n".join(
         f"    <string>{escape(arg)}</string>" for arg in program_arguments
     )
@@ -67,8 +78,17 @@ def format_agent_plist(*, home: Path, program_arguments: Sequence[str]) -> str:
     # forward-slash form regardless of the host OS running this function
     # (e.g. under test on Windows), matching the template's hardcoded
     # "__HOME__/Library/Logs/..." paths.
-    return _PLIST_TEMPLATE.replace("__PROGRAM_ARGUMENTS__", args_xml).replace(
-        "__HOME__", escape(home.as_posix())
+    pin_xml = f"  <key>{_PINNED_KEY}</key>\n  <true/>\n\n" if pinned else ""
+    # One pass over the template: a value that itself contains a placeholder
+    # token (a program path or home directory with ``__HOME__`` in it) must
+    # come out unchanged, so no value is ever substituted into another.
+    values = {
+        "__PINNED__": pin_xml,
+        "__HOME__": escape(home.as_posix()),
+        "__PROGRAM_ARGUMENTS__": args_xml,
+    }
+    return re.sub(
+        "|".join(values), lambda match: values[match.group(0)], _PLIST_TEMPLATE
     )
 
 
@@ -92,7 +112,10 @@ def install_agent(
     if not 1 <= port <= 65535:
         err(f"{COMMAND_NAME}: port must be between 1 and 65535")
         return 1
-    program_argv = _resolve_program_arguments(program)
+    root = home if home is not None else Path.home()
+    program_argv, pinned = _choose_program(
+        program, plist=agent_plist_path(home=root), err=err
+    )
     if program_argv is None:
         err(f"{COMMAND_NAME}: could not find the bunnify-server binary on PATH.")
         return 1
@@ -103,7 +126,6 @@ def install_agent(
             f"{launch_binary.expanduser()}"
         )
         return 1
-    root = home if home is not None else Path.home()
     agent_pid_dir = pid_dir if pid_dir is not None else launchd_pid_dir()
     agent_pid_dir.mkdir(parents=True, exist_ok=True)
     argv = [
@@ -145,7 +167,7 @@ def install_agent(
     # reload/health-wait can restore it instead of leaving the agent fully
     # uninstalled -- see _rollback_failed_install.
     previous_plist_bytes = plist.read_bytes() if plist.is_file() else None
-    _write_plist(plist, home=root, program_arguments=argv)
+    _write_plist(plist, home=root, program_arguments=argv, pinned=pinned)
     if not _reload_agent(plist, launchctl=launchctl, pid_dir=agent_pid_dir):
         restored = _rollback_failed_install(
             plist,
@@ -246,12 +268,31 @@ def server_program() -> Path | None:
     return Path(argv[0])
 
 
-def server_program_arguments() -> list[str] | None:
-    """Absolute argv launchd should use as the program prefix."""
+def server_program_arguments(
+    *,
+    environ: Mapping[str, str] | None = None,
+    executable: str | None = None,
+) -> list[str] | None:
+    """Absolute argv launchd should use as the program prefix.
+
+    The program belongs to the install that is running this command, so an
+    upgrade from the pipx install does not re-point the agent at whichever
+    ``bunnify-server`` happens to come first on ``PATH`` (a stale source
+    checkout, say). Order: ``BUNNIFY_SERVER_PROGRAM`` (a deliberate choice),
+    the ``bunnify-server`` beside the running interpreter, then ``PATH``.
+    """
+    env = os.environ if environ is None else environ
+    explicit = env.get(PROGRAM_ENV_VAR)
+    if explicit and explicit != PROGRAM_AUTO:
+        return [str(Path(explicit).expanduser().absolute())]
+    python = Path(executable if executable is not None else sys.executable)
+    beside = python.parent / COMMAND_NAME
+    if beside.is_file() and os.access(beside, os.X_OK):
+        return [str(beside)]
     found = shutil.which(COMMAND_NAME)
     if found:
         return [found]
-    module = Path(sys.executable).resolve()
+    module = python.resolve()
     if module.is_file() and os.access(module, os.X_OK):
         return [str(module), "-m", "app.server_cli"]
     return None
@@ -374,7 +415,8 @@ def upgrade_agent(
     chosen_bookmarks = bookmarks
     if chosen_bookmarks is None:
         chosen_bookmarks = _bookmarks_from_argv(plist_argv)
-    return install_agent(
+    previous_program = plist_argv[0] if plist_argv else None
+    code = install_agent(
         bookmarks=chosen_bookmarks,
         home=root,
         launchctl=launchctl,
@@ -385,6 +427,11 @@ def upgrade_agent(
         program=program,
         timeout_s=timeout_s,
     )
+    if code == 0 and previous_program is not None:
+        current = _plist_program_arguments(plist)
+        if current and current[0] != previous_program:
+            err(f"{COMMAND_NAME}: program changed: {previous_program} -> {current[0]}")
+    return code
 
 
 @dataclass(frozen=True)
@@ -493,9 +540,16 @@ def _parse_install_args(rest: Sequence[str]) -> _InstallOptions:
 def _plist_program_arguments(plist: Path) -> list[str] | None:
     if not plist.is_file():
         return None
+    parsed = _plist_dict(plist)
+    if parsed is not None:
+        arguments = parsed.get("ProgramArguments")
+        if isinstance(arguments, list) and all(isinstance(a, str) for a in arguments):
+            return [str(a) for a in arguments] or None
+    # Not a parseable plist (or no usable ProgramArguments): fall back to the
+    # tolerant text scan, which still understands a hand-edited XML file.
     try:
         text = plist.read_text(encoding="utf-8")
-    except OSError:
+    except OSError, UnicodeDecodeError:
         return None
     marker = "<key>ProgramArguments</key>"
     start = text.find(marker)
@@ -619,6 +673,81 @@ def _rollback_outcome_message(restored: bool, plist: Path) -> str:
     )
 
 
+def _choose_program(
+    program: Path | Sequence[str] | None,
+    *,
+    plist: Path,
+    err: Callable[[str], None],
+    environ: Mapping[str, str] | None = None,
+) -> tuple[list[str] | None, bool]:
+    """Pick the agent's program and say whether the choice is pinned.
+
+    A pin (``BUNNIFY_SERVER_PROGRAM=<path>``) is recorded in the plist and kept
+    by later installs and upgrades that do not set the variable, until
+    ``BUNNIFY_SERVER_PROGRAM=auto`` clears it.
+    """
+    if program is not None:
+        resolved = _resolve_program_arguments(program)
+        env_for_program = os.environ if environ is None else environ
+        if env_for_program.get(PROGRAM_ENV_VAR) == PROGRAM_AUTO:
+            # An explicit request to follow this install clears any pin.
+            return resolved, False
+        # An explicit program that is the one already pinned keeps the pin
+        # (a restart of the same executable must not silently unpin it).
+        previous = _plist_program_arguments(plist) if resolved else None
+        same = bool(
+            resolved and previous and _same_program(previous[0], resolved[0])
+        ) and _plist_program_pinned(plist)
+        return resolved, same
+    env = os.environ if environ is None else environ
+    setting = env.get(PROGRAM_ENV_VAR)
+    if setting == PROGRAM_AUTO:
+        return server_program_arguments(environ=env), False
+    if setting:
+        return server_program_arguments(environ=env), True
+    if _plist_program_pinned(plist):
+        previous = _plist_program_arguments(plist)
+        if previous and _program_launch_target_ok(Path(previous[0])):
+            discovered = server_program_arguments(environ=env)
+            if discovered and discovered[0] != previous[0]:
+                err(
+                    f"{COMMAND_NAME}: keeping the pinned program {previous[0]} "
+                    f"(this install would use {discovered[0]}); "
+                    f"set {PROGRAM_ENV_VAR}={PROGRAM_AUTO} to follow this install."
+                )
+            return [previous[0]], True
+        err(
+            f"{COMMAND_NAME}: the pinned program {previous[0] if previous else '?'} "
+            f"is missing; using the discovered one. Set {PROGRAM_ENV_VAR}=<path> "
+            "to pin another."
+        )
+    return server_program_arguments(environ=env), False
+
+
+def _same_program(left: str, right: str) -> bool:
+    """Whether two program paths name the same file (symlinks included)."""
+    if left == right:
+        return True
+    try:
+        return Path(left).expanduser().resolve() == Path(right).expanduser().resolve()
+    except OSError:
+        return False
+
+
+def _plist_dict(plist: Path) -> dict[str, object] | None:
+    """The plist as a dict (XML or binary), or None for anything unparseable."""
+    try:
+        data = plistlib.loads(plist.read_bytes())
+    except Exception:  # any parser failure just means: no usable plist
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _plist_program_pinned(plist: Path) -> bool:
+    data = _plist_dict(plist)
+    return data is not None and data.get(_PINNED_KEY) is True
+
+
 def _resolve_program_arguments(
     program: Path | Sequence[str] | None,
 ) -> list[str] | None:
@@ -726,10 +855,18 @@ def _managed_port_file_matches(port_file: Path, port: int) -> bool:
     return recorded == port
 
 
-def _write_plist(plist: Path, *, home: Path, program_arguments: Sequence[str]) -> None:
+def _write_plist(
+    plist: Path,
+    *,
+    home: Path,
+    program_arguments: Sequence[str],
+    pinned: bool = False,
+) -> None:
     plist.parent.mkdir(parents=True, exist_ok=True)
     plist.write_text(
-        format_agent_plist(home=home, program_arguments=program_arguments),
+        format_agent_plist(
+            home=home, program_arguments=program_arguments, pinned=pinned
+        ),
         encoding="utf-8",
     )
 
@@ -748,7 +885,7 @@ _PLIST_TEMPLATE = """\
 __PROGRAM_ARGUMENTS__
   </array>
 
-  <key>KeepAlive</key>
+__PINNED__  <key>KeepAlive</key>
   <true/>
   <key>RunAtLoad</key>
   <true/>

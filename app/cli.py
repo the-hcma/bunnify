@@ -1283,7 +1283,14 @@ def _ensure_local_server_for_setup(
     if sys.platform != "darwin":
         return ensure_local_server(port=port, pid_dir=pid_dir, bookmarks=bookmarks)
 
-    from app.server_agent import install_agent, is_agent_installed, launchd_pid_dir
+    from app.server_agent import (
+        PROGRAM_AUTO,
+        PROGRAM_ENV_VAR,
+        install_agent,
+        is_agent_installed,
+        launchd_pid_dir,
+        server_program_arguments,
+    )
 
     if port is None or port == 0:
         chosen = _find_usable_local_port(MIN_LOCAL_PORT)
@@ -1293,6 +1300,7 @@ def _ensure_local_server_for_setup(
     colors = theme if theme is not None else Theme(enabled=False)
     ask = prompt_fn or input
     health = fetch_health(base_url)
+    program: list[str] | None = None
     if health.ok:
         if builds_match(health):
             if is_agent_installed():
@@ -1314,6 +1322,9 @@ def _ensure_local_server_for_setup(
             base_url = f"http://127.0.0.1:{chosen}"
             if not restart:
                 return base_url, chosen
+            # Confirmed: run this CLI's build, even when the agent is pinned
+            # to another program (restarting that one keeps the mismatch).
+            program = server_program_arguments(environ={PROGRAM_ENV_VAR: PROGRAM_AUTO})
 
     agent_pid_dir = launchd_pid_dir()
     messages: list[str] = []
@@ -1327,6 +1338,7 @@ def _ensure_local_server_for_setup(
         pid_dir=agent_pid_dir,
         port=chosen,
         print_err=capture,
+        program=program,
         timeout_s=60,
     )
     if code != 0:
@@ -1794,9 +1806,12 @@ def _restart_local_server_if_build_mismatch(
     # until the replacement process is up).
     if sys.platform == "darwin":
         from app.server_agent import (
+            PROGRAM_AUTO,
+            PROGRAM_ENV_VAR,
             install_agent,
             is_agent_installed,
             launchd_pid_dir,
+            server_program_arguments,
         )
 
         if is_agent_installed():
@@ -1807,11 +1822,17 @@ def _restart_local_server_if_build_mismatch(
                 messages.append(message)
                 print_fn(message)
 
+            # The person just confirmed running *this* CLI's build, so follow
+            # this install even when the agent is pinned to another program;
+            # restarting the pinned one would leave the mismatch in place.
             code = install_agent(
                 bookmarks=bookmarks,
                 pid_dir=agent_pid_dir,
                 port=chosen,
                 print_err=capture,
+                program=server_program_arguments(
+                    environ={PROGRAM_ENV_VAR: PROGRAM_AUTO}
+                ),
                 timeout_s=60,
             )
             if code != 0:
