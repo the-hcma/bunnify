@@ -5001,6 +5001,41 @@ class ConfigUnitTests(TestCase):
         self.assertIn("agent refresh failed", result.output)
         coherence.assert_not_called()
 
+    def test_setup_after_upgrade_option_runs_setup_and_the_parent_delegates(
+        self,
+    ) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+
+        from app.cli import _run_setup_in_upgraded_binary, main
+        from app.client import ClientError
+
+        with patch("app.cli.run_setup") as setup:
+            result = CliRunner().invoke(main, ["--setup-after-upgrade"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertTrue(setup.call_args.kwargs["skip_keep_confirmation"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "bunnify"
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            runner = MagicMock(return_value=subprocess.CompletedProcess([], 0))
+            _run_setup_in_upgraded_binary(pipx_app=app, env_path=None, runner=runner)
+            self.assertEqual(
+                runner.call_args.args[0], [str(app), "--setup-after-upgrade"]
+            )
+            runner.return_value = subprocess.CompletedProcess([], 3)
+            with self.assertRaises(ClientError):
+                _run_setup_in_upgraded_binary(
+                    pipx_app=app, env_path=None, runner=runner
+                )
+            runner.side_effect = OSError("boom")
+            with self.assertRaises(ClientError):
+                _run_setup_in_upgraded_binary(
+                    pipx_app=app, env_path=None, runner=runner
+                )
+
     def test_failed_refresh_stops_before_the_reconfigure_setup(self) -> None:
         import subprocess
         from pathlib import Path
@@ -5157,6 +5192,7 @@ class ConfigUnitTests(TestCase):
             ["pipx", "upgrade", "bunnify"], 0, "", ""
         )
         with (
+            patch("app.cli.sys.platform", "darwin"),
             patch("app.cli.is_source_checkout", return_value=False),
             patch("app.cli.shutil.which", return_value="/usr/bin/pipx"),
             patch(

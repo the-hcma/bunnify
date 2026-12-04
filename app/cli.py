@@ -904,13 +904,20 @@ def run_upgrade(
     if reconfigure_after_upgrade:
         log(colors.dim("Opening setup to reconfigure…"))
         try:
-            run_setup(
-                prompt_fn=ask,
-                env_path=env_path,
-                print_fn=log,
-                skip_keep_confirmation=True,
-                theme=colors,
-            )
+            if refresh_result == "delegated" and pipx_app is not None:
+                # Setup imports the agent modules too: run it in the upgraded
+                # install, with the terminal, not with half-replaced modules.
+                _run_setup_in_upgraded_binary(
+                    pipx_app=pipx_app, env_path=env_path, runner=runner
+                )
+            else:
+                run_setup(
+                    prompt_fn=ask,
+                    env_path=env_path,
+                    print_fn=log,
+                    skip_keep_confirmation=True,
+                    theme=colors,
+                )
         except ClientError as exc:
             # Package upgrade already succeeded; do not fail the CLI on setup abort.
             log(colors.warn(f"Setup after upgrade did not finish: {exc}"))
@@ -1733,6 +1740,25 @@ def _in_process_status(
         include_spotty=include_spotty, print_fn=print_fn, theme=theme
     )
     return "in-process" if refreshed else "failed"
+
+
+def _run_setup_in_upgraded_binary(
+    *,
+    pipx_app: Path,
+    env_path: Path | None,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> None:
+    """Run the post-upgrade setup in the upgraded ``bunnify`` (inherits the tty)."""
+    argv = [str(pipx_app)]
+    if env_path is not None:
+        argv += ["--env-file", str(env_path)]
+    argv.append("--setup-after-upgrade")
+    try:
+        completed = runner(argv, check=False, text=True)
+    except OSError as exc:
+        raise ClientError(f"could not run the upgraded bunnify: {exc}") from exc
+    if completed.returncode != 0:
+        raise ClientError(f"the upgraded bunnify exited {completed.returncode}")
 
 
 def _lacks_refresh_option(completed: subprocess.CompletedProcess[str]) -> bool:
@@ -2638,6 +2664,13 @@ def _print_completion_script(
     help="Upgrade the pipx install (also: `bunnify upgrade`).",
 )
 @click.option(
+    "--setup-after-upgrade",
+    "setup_after_upgrade",
+    is_flag=True,
+    hidden=True,
+    help="Internal: reconfigure after `bunnify upgrade`, in the upgraded install.",
+)
+@click.option(
     "--refresh-agents",
     "refresh_agents_mode",
     type=click.Choice(["all", "server"]),
@@ -2664,6 +2697,7 @@ def main(
     stop_requested: bool,
     status_requested: bool,
     upgrade_requested: bool,
+    setup_after_upgrade: bool,
     refresh_agents_mode: str | None,
 ) -> None:
     """
@@ -2807,6 +2841,15 @@ def main(
             run_stop(
                 env_path=env_file,
                 print_fn=click.echo,
+                theme=theme,
+            )
+            return
+        if setup_after_upgrade:
+            run_setup(
+                prompt_fn=prompt_fn,
+                env_path=env_file,
+                print_fn=click.echo,
+                skip_keep_confirmation=True,
                 theme=theme,
             )
             return
