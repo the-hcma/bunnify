@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.4.1](https://github.com/the-hcma/bunnify/compare/bunnify-v1.4.0...bunnify-v1.4.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **links:** report an app whose bunnify is missing, not executable or without route ([#649](https://github.com/the-hcma/bunnify/issues/649)) ([641bde0](https://github.com/the-hcma/bunnify/commit/641bde03f6a4c37b20f98d70bd5659f27c9db014))
+* **server-agent:** run the install that runs the command, not the first bunnify-server on PATH ([#648](https://github.com/the-hcma/bunnify/issues/648)) ([044b99d](https://github.com/the-hcma/bunnify/commit/044b99d0c8a714138758fc8a8782019d83122361))
+* **upgrade:** refresh the agents in the upgraded bunnify, not with half-replaced modules ([#650](https://github.com/the-hcma/bunnify/issues/650)) ([2a619ac](https://github.com/the-hcma/bunnify/commit/2a619aca260c68d0e1aab050d61578e1ccb3d5b0))
+
 ## [1.4.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.3.0...bunnify-v1.4.0) (2026-12-04)
 
 
