@@ -1124,7 +1124,9 @@ def _report_post_upgrade_coherence(
             )
             == "server_behind"
         ):
-            print_fn(theme.dim("Run: bunnify-server upgrade"))
+            from app.server_agent import server_origin_for_url, server_upgrade_hint
+
+            print_fn(theme.dim(server_upgrade_hint(server_origin_for_url(base_url))))
     if sys.platform != "darwin":
         return
     if refresh_launch_agents is not True:

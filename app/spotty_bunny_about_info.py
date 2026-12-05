@@ -10,7 +10,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import unquote, urlparse
 
 from app.client import DEFAULT_BASE_URL, fetch_health
@@ -27,6 +27,9 @@ from app.config import (
     resolve_base_url,
 )
 from app.version import get_build_info, get_commit_timestamp
+
+if TYPE_CHECKING:
+    from app.server_agent import ServerOrigin
 
 ABOUT_LICENSE = "MIT License"
 ABOUT_LICENSE_URL = "https://github.com/the-hcma/bunnify/blob/main/LICENSE"
@@ -53,6 +56,7 @@ class AboutRuntimeInfo:
     server_mode: Literal["local", "remote"]
     server_skew: ServerSkew
     server_url: str
+    server_origin: ServerOrigin | None = None
 
 
 OriginUrlFor = Callable[[Path], str | None]
@@ -80,7 +84,43 @@ def about_details_text_and_links(
     if runtime.server_build_label is not None:
         lines.append(f"Server build: {runtime.server_build_label}")
         links.append((runtime.server_build_label, runtime.server_url))
+    if runtime.server_origin is not None:
+        lines.append(f"Server runs from: {runtime.server_origin.describe()}")
     return "\n".join(lines), tuple(links)
+
+
+def diagnostics_text(
+    runtime: AboutRuntimeInfo, *, package_version: str, commit: str
+) -> str:
+    """A plain-text report of what About shows, to paste into a bug or an agent."""
+    lines = [
+        "Spotty Bunny diagnostics",
+        # These describe the process running the command, not a Spotty Bunny
+        # overlay that may still be running an older build.
+        f"This CLI: {package_version} ({commit})",
+        f"This install: {runtime.local_build_label}",
+        "Running overlay build: not reported here (see the About panel)",
+        f"Server: {runtime.server_display} ({runtime.server_mode})",
+        f"Server build: {runtime.server_build_label or 'unreachable'}",
+        f"Server vs this install: {runtime.server_skew}",
+        "Server LaunchAgent installed: "
+        + ("yes" if runtime.server_agent_installed else "no"),
+    ]
+    origin = runtime.server_origin
+    if origin is not None:
+        lines += [
+            f"Server runs from: {origin.describe()}",
+            f"Server origin kind: {origin.kind}",
+            f"Server program: {origin.program}",
+            f"Server LaunchAgent port: {origin.port}",
+            f"Server program pinned: {'yes' if origin.pinned else 'no'}",
+            f"Server LaunchAgent plist: {origin.plist}",
+        ]
+    lines.append(f"Bookmarks: {runtime.bookmarks_display}")
+    warning = server_skew_message(runtime)
+    if warning is not None:
+        lines.append(f"Warning: {warning}")
+    return "\n".join(lines) + "\n"
 
 
 def about_link_spans(
@@ -251,6 +291,9 @@ def load_about_runtime_info(
         server_mode=mode,
         server_skew=server_skew,
         server_url=base_url,
+        # Only a local server runs from this machine's LaunchAgent; a leftover
+        # plist from an earlier local setup says nothing about a remote server.
+        server_origin=_server_origin(base_url) if mode == "local" else None,
     )
 
 
@@ -351,9 +394,11 @@ def server_skew_message(runtime: AboutRuntimeInfo) -> str | None:
             "cannot change it; redeploy the server if features look out of date."
         )
     if runtime.server_agent_installed:
+        from app.server_agent import server_upgrade_hint
+
         return (
             f"{server_build} (local) differs from {local_build}. "
-            "Run: bunnify-server upgrade"
+            f"{server_upgrade_hint(runtime.server_origin)}"
         )
     return (
         f"{server_build} (local) differs from {local_build}. "
@@ -389,6 +434,15 @@ def _is_loopback_url(url: str) -> bool:
 def _local_build_label() -> str:
     version, commit = get_build_info()
     return build_label(version, commit, get_commit_timestamp())
+
+
+def _server_origin(base_url: str) -> ServerOrigin | None:
+    """The installed LaunchAgent's origin when it serves *base_url*."""
+    if not _server_agent_installed():
+        return None
+    from app.server_agent import server_origin_for_url
+
+    return server_origin_for_url(base_url)
 
 
 def _server_agent_installed() -> bool:

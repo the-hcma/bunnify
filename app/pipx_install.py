@@ -61,6 +61,12 @@ def pipx_bunnify_display() -> str:
     return f"~/.local/bin/{_app_name()}"
 
 
+def pipx_bin_dir() -> Path:
+    """Where pipx exposes apps: ``PIPX_BIN_DIR`` when set, else ``~/.local/bin``."""
+    override = os.environ.get("PIPX_BIN_DIR", "").strip()
+    return Path(override) if override else Path.home() / ".local" / "bin"
+
+
 def pipx_bunnify_path() -> Path | None:
     """Return the pipx ``bunnify`` app path when it exists."""
     override = os.environ.get("PIPX_BIN_DIR", "").strip()
@@ -117,6 +123,11 @@ def pipx_bunnify_venv_python(*, pipx_home: Path | None = None) -> Path | None:
 def _app_name() -> str:
     """File name of the pipx-exposed ``bunnify`` app on this platform."""
     return "bunnify.exe" if sys.platform == "win32" else "bunnify"
+
+
+def pipx_home_candidates() -> list[Path]:
+    """The pipx home directories to look in (``PIPX_HOME`` first)."""
+    return _pipx_home_candidates()
 
 
 def _pipx_home_candidates() -> list[Path]:

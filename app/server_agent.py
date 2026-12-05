@@ -6,14 +6,18 @@ import argparse
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
+from typing import Literal
+from urllib.parse import urlparse
 from xml.sax.saxutils import escape
 
 from app.client import check_health
@@ -258,6 +262,147 @@ def run_agent_command(
         return upgrade_agent(**kwargs)
     print(UNKNOWN_COMMAND_MESSAGE.format(command=command), file=sys.stderr)
     return 2
+
+
+@dataclass(frozen=True)
+class ServerOrigin:
+    """Where the managed server LaunchAgent runs its code from."""
+
+    kind: Literal["pipx", "checkout", "other"]
+    program: str
+    plist: str
+    root: str | None = None
+    port: int = DEFAULT_PORT
+    pinned: bool = False
+
+    def describe(self) -> str:
+        """One line for the About panel, its diagnostics and the upgrade hint."""
+        if self.kind == "checkout":
+            return f"source checkout {self.root} ({self.program})"
+        if self.kind == "pipx":
+            return f"pipx install ({self.program})"
+        return self.program
+
+
+def describe_server_origin(*, home: Path | None = None) -> ServerOrigin | None:
+    """Classify the installed server LaunchAgent's program, or ``None``.
+
+    The plist's first ``ProgramArguments`` entry is resolved through symlinks:
+    a path inside a pipx venv is the pipx install, one inside a directory with
+    this project's ``pyproject.toml`` and ``app`` package is a source checkout,
+    anything else is reported as is.
+    """
+    plist = agent_plist_path(home=home)
+    argv = _plist_program_arguments(plist)
+    if not argv:
+        return None
+    program = argv[0]
+    port = _port_from_argv(argv) or DEFAULT_PORT
+    pinned = _plist_program_pinned(plist)
+    try:
+        resolved = Path(program).resolve(strict=False)
+    except OSError, RuntimeError:
+        resolved = Path(program)
+    if _in_pipx_venv(resolved):
+        return ServerOrigin("pipx", program, str(plist), port=port, pinned=pinned)
+    for parent in list(resolved.parents)[:4]:
+        if _is_bunnify_checkout(parent):
+            return ServerOrigin(
+                "checkout", program, str(plist), str(parent), port=port, pinned=pinned
+            )
+    return ServerOrigin("other", program, str(plist), port=port, pinned=pinned)
+
+
+def _is_bunnify_checkout(root: Path) -> bool:
+    """Whether *root* is Bunnify's own source tree, not any project with ``app``."""
+    if not (root / "app").is_dir():
+        return False
+    try:
+        with (root / "pyproject.toml").open("rb") as handle:
+            name = tomllib.load(handle).get("project", {}).get("name")
+    except OSError, tomllib.TOMLDecodeError:
+        return False
+    return isinstance(name, str) and name.lower() == "bunnify"
+
+
+def _in_pipx_venv(resolved: Path) -> bool:
+    """Whether *resolved* is inside a pipx venv, including a custom ``PIPX_HOME``."""
+    from app.pipx_install import pipx_home_candidates
+
+    for home in pipx_home_candidates():
+        try:
+            resolved.relative_to((home / "venvs").resolve(strict=False))
+        except ValueError:
+            continue
+        return True
+    parts = [part.lower() for part in resolved.parts]
+    return "pipx" in parts and "venvs" in parts
+
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def server_origin_for_url(
+    base_url: str,
+    *,
+    home: Path | None = None,
+    launchctl: LaunchctlFn | None = None,
+) -> ServerOrigin | None:
+    """The LaunchAgent's origin, only when it is the server at *base_url*.
+
+    Local mode does not prove the configured server belongs to the installed
+    LaunchAgent, so all of these must hold before its program is called that
+    server's origin: the URL addresses this machine, its port is the plist's,
+    and launchd has the agent loaded (a plist left on disk after a stop says
+    nothing about whatever now listens on that port).
+    """
+    origin = describe_server_origin(home=home)
+    if origin is None:
+        return None
+    try:
+        parsed = urlparse(base_url)
+        url_port = parsed.port
+    except ValueError:
+        return None
+    if (parsed.hostname or "").lower() not in _LOOPBACK_HOSTS:
+        return None
+    if url_port != origin.port:
+        return None
+    return origin if is_agent_loaded(launchctl=launchctl) else None
+
+
+def _pipx_server_command() -> str:
+    """The pipx install's ``bunnify-server`` upgrade command, quoted for a shell."""
+    from app.pipx_install import pipx_bin_dir
+
+    return f"{shlex.quote(str(pipx_bin_dir() / COMMAND_NAME))} upgrade"
+
+
+def server_upgrade_hint(origin: ServerOrigin | None) -> str:
+    """The command to realign an outdated local server, given where it runs.
+
+    A plain ``bunnify-server upgrade`` only helps when the server is not on a
+    source checkout and its program is not pinned: a checkout stays on that
+    checkout, and a pinned program survives the upgrade until the pin is
+    cleared, so those cases name what actually moves the server.
+    """
+    pipx_command = _pipx_server_command()
+    clear_pin = f"{PROGRAM_ENV_VAR}={PROGRAM_AUTO} {pipx_command}"
+    if origin is not None and origin.kind == "checkout":
+        command = clear_pin if origin.pinned else pipx_command
+        return (
+            f"The server runs from a source checkout ({origin.root}), which "
+            "a plain `bunnify-server upgrade` keeps in place: update that "
+            f"checkout, or run `{command}` (the pipx install's command) to move "
+            "the server to the pipx install."
+        )
+    if origin is not None and origin.pinned:
+        return (
+            f"The server's program is pinned to {origin.program}, which a plain "
+            "`bunnify-server upgrade` keeps: update that install, or run "
+            f"`{clear_pin}` to clear the pin and use the pipx install."
+        )
+    return "Run: bunnify-server upgrade"
 
 
 def server_program() -> Path | None:
