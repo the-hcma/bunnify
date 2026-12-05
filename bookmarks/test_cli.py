@@ -5423,7 +5423,10 @@ class ConfigUnitTests(TestCase):
         self.assertIn("Spotty Bunny restarted", joined)
 
     def _post_upgrade_local_output(
-        self, server_version: str, origin: ServerOrigin | None = None
+        self,
+        server_version: str,
+        origin: ServerOrigin | None = None,
+        platform: str = "linux",
     ) -> str:
         from unittest.mock import patch
 
@@ -5441,7 +5444,7 @@ class ConfigUnitTests(TestCase):
         )
         messages: list[str] = []
         with (
-            patch("app.cli.sys.platform", "linux"),
+            patch("app.cli.sys.platform", platform),
             patch("app.cli.load_preferences", return_value=None),
             patch("app.cli.resolve_base_url", return_value="http://127.0.0.1:8000"),
             patch("app.cli.assess_local_coherence", return_value=report),
@@ -5464,8 +5467,10 @@ class ConfigUnitTests(TestCase):
         output = self._post_upgrade_local_output(
             "0.9.0",
             ServerOrigin("checkout", "/s/b/scripts/bunnify-server", "/p", "/s/b", 8765),
+            platform="darwin",
         )
         self.assertIn("Run: bunnify-server upgrade", output)
+        self.assertNotIn("The server runs from", output)
         self.assertNotIn("source checkout", output)
 
     def test_post_upgrade_coherence_hint_names_a_source_checkout(self) -> None:
@@ -5474,7 +5479,9 @@ class ConfigUnitTests(TestCase):
         output = self._post_upgrade_local_output(
             "0.9.0",
             ServerOrigin("checkout", "/s/b/scripts/bunnify-server", "/p", "/s/b"),
+            platform="darwin",
         )
+        self.assertIn("The server runs from: source checkout /s/b", output)
         self.assertIn("source checkout (/s/b)", output)
         self.assertNotIn("Run: bunnify-server upgrade", output)
 
@@ -5484,6 +5491,16 @@ class ConfigUnitTests(TestCase):
         self.assertIn(
             "bunnify-server upgrade", self._post_upgrade_local_output("0.9.0")
         )
+
+    def test_post_upgrade_warning_has_no_origin_off_macos(self) -> None:
+        from app.server_agent import ServerOrigin
+
+        output = self._post_upgrade_local_output(
+            "0.9.0",
+            ServerOrigin("checkout", "/s/b/scripts/bunnify-server", "/p", "/s/b"),
+        )
+        self.assertNotIn("The server runs from", output)
+        self.assertIn("Run: bunnify-server upgrade", output)
 
     def test_post_upgrade_coherence_no_upgrade_hint_when_server_ahead(self) -> None:
         output = self._post_upgrade_local_output("0.11.0")
