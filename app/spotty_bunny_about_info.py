@@ -287,7 +287,9 @@ def load_about_runtime_info(
         server_mode=mode,
         server_skew=server_skew,
         server_url=base_url,
-        server_origin=_server_origin(),
+        # Only a local server runs from this machine's LaunchAgent; a leftover
+        # plist from an earlier local setup says nothing about a remote server.
+        server_origin=_server_origin() if mode == "local" else None,
     )
 
 

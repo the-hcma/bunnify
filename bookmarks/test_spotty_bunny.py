@@ -554,6 +554,47 @@ class SpottyBunnyAboutInfoTests(SimpleTestCase):
             )
             self.assertEqual(info.server_url, "http://127.0.0.1:9000")
 
+    def test_server_origin_is_collected_only_for_a_local_server(self) -> None:
+        from unittest.mock import patch
+
+        from app.client import HealthStatus
+        from app.server_agent import ServerOrigin
+        from app.spotty_bunny_about_info import load_about_runtime_info
+
+        origin = ServerOrigin("pipx", "/p/bunnify-server", "/p")
+        for mode, base_url, expected in (
+            ("local", "http://127.0.0.1:8000", origin),
+            ("remote", "https://bunnify.example.com", None),
+        ):
+            with self.subTest(mode=mode), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bookmarks = root / "bookmarks.json"
+                bookmarks.write_text("{}", encoding="utf-8")
+                env = {
+                    "BUNNIFY_BASE_URL": base_url,
+                    "BUNNIFY_BOOKMARKS": str(bookmarks),
+                    "BUNNIFY_MODE": mode,
+                    "XDG_CONFIG_HOME": str(root / "cfg"),
+                }
+                with (
+                    patch(
+                        "app.spotty_bunny_about_info.fetch_health",
+                        return_value=HealthStatus(ok=False),
+                    ),
+                    patch(
+                        "app.spotty_bunny_about_info._server_origin",
+                        return_value=origin,
+                    ),
+                    patch(
+                        "app.spotty_bunny_about_info.spotty_self_stale",
+                        return_value=False,
+                    ),
+                ):
+                    info = load_about_runtime_info(
+                        environ=env, origin_url_for=lambda _workdir: None
+                    )
+                self.assertEqual(info.server_origin, expected)
+
     def test_load_about_runtime_info_marks_server_skew(self) -> None:
         from unittest.mock import patch
 
@@ -966,6 +1007,11 @@ class SpottyBunnyAboutInfoTests(SimpleTestCase):
         ):
             self.assertIn(expected, text)
         self.assertTrue(text.endswith("\n"))
+
+    def test_unknown_command_message_lists_diagnostics(self) -> None:
+        from app.spotty_bunny_agent import UNKNOWN_COMMAND_MESSAGE
+
+        self.assertIn("diagnostics", UNKNOWN_COMMAND_MESSAGE)
 
     def test_diagnostics_subcommand_prints_the_report(self) -> None:
         import io
