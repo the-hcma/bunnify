@@ -554,6 +554,35 @@ class SpottyBunnyAboutInfoTests(SimpleTestCase):
             )
             self.assertEqual(info.server_url, "http://127.0.0.1:9000")
 
+    def test_server_origin_must_match_the_checked_servers_port(self) -> None:
+        from unittest.mock import patch
+
+        from app.server_agent import ServerOrigin
+        from app.spotty_bunny_about_info import _server_origin
+
+        origin = ServerOrigin(
+            "checkout", "/s/b/scripts/bunnify-server", "/p", "/s/b", 8000
+        )
+        for url, expected in (
+            ("http://127.0.0.1:8000", origin),
+            ("http://127.0.0.1:8765", None),
+            ("http://localhost", None),
+            ("http://127.0.0.1:99999", None),
+        ):
+            with (
+                self.subTest(url=url),
+                patch(
+                    "app.spotty_bunny_about_info._server_agent_installed",
+                    return_value=True,
+                ),
+                patch("app.server_agent.describe_server_origin", return_value=origin),
+            ):
+                self.assertEqual(_server_origin(url), expected)
+        with patch(
+            "app.spotty_bunny_about_info._server_agent_installed", return_value=False
+        ):
+            self.assertIsNone(_server_origin("http://127.0.0.1:8000"))
+
     def test_server_origin_is_collected_only_for_a_local_server(self) -> None:
         from unittest.mock import patch
 

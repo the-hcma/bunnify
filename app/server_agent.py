@@ -269,9 +269,10 @@ class ServerOrigin:
     program: str
     plist: str
     root: str | None = None
+    port: int = DEFAULT_PORT
 
     def describe(self) -> str:
-        """One line for the About panel, ``doctor`` and diagnostics."""
+        """One line for the About panel, its diagnostics and the upgrade hint."""
         if self.kind == "checkout":
             return f"source checkout {self.root} ({self.program})"
         if self.kind == "pipx":
@@ -292,17 +293,18 @@ def describe_server_origin(*, home: Path | None = None) -> ServerOrigin | None:
     if not argv:
         return None
     program = argv[0]
+    port = _port_from_argv(argv) or DEFAULT_PORT
     try:
         resolved = Path(program).resolve(strict=False)
     except OSError, RuntimeError:
         resolved = Path(program)
     parts = [part.lower() for part in resolved.parts]
     if "pipx" in parts and "venvs" in parts:
-        return ServerOrigin("pipx", program, str(plist))
+        return ServerOrigin("pipx", program, str(plist), port=port)
     for parent in list(resolved.parents)[:4]:
         if (parent / "pyproject.toml").is_file() and (parent / "app").is_dir():
-            return ServerOrigin("checkout", program, str(plist), str(parent))
-    return ServerOrigin("other", program, str(plist))
+            return ServerOrigin("checkout", program, str(plist), str(parent), port=port)
+    return ServerOrigin("other", program, str(plist), port=port)
 
 
 def server_upgrade_hint(origin: ServerOrigin | None) -> str:

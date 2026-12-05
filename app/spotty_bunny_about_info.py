@@ -110,6 +110,7 @@ def diagnostics_text(
             f"Server runs from: {origin.describe()}",
             f"Server origin kind: {origin.kind}",
             f"Server program: {origin.program}",
+            f"Server LaunchAgent port: {origin.port}",
             f"Server LaunchAgent plist: {origin.plist}",
         ]
     lines.append(f"Bookmarks: {runtime.bookmarks_display}")
@@ -289,7 +290,7 @@ def load_about_runtime_info(
         server_url=base_url,
         # Only a local server runs from this machine's LaunchAgent; a leftover
         # plist from an earlier local setup says nothing about a remote server.
-        server_origin=_server_origin() if mode == "local" else None,
+        server_origin=_server_origin(base_url) if mode == "local" else None,
     )
 
 
@@ -432,12 +433,25 @@ def _local_build_label() -> str:
     return build_label(version, commit, get_commit_timestamp())
 
 
-def _server_origin() -> ServerOrigin | None:
+def _server_origin(base_url: str) -> ServerOrigin | None:
+    """The LaunchAgent's origin, only when it serves the server at *base_url*.
+
+    Local mode does not prove the configured server belongs to the installed
+    LaunchAgent (a setup can reuse a server on another port), so the plist's
+    port must match the URL's before its program is called that server's origin.
+    """
     if not _server_agent_installed():
         return None
     from app.server_agent import describe_server_origin
 
-    return describe_server_origin()
+    origin = describe_server_origin()
+    if origin is None:
+        return None
+    try:
+        url_port = urlparse(base_url).port
+    except ValueError:
+        return None
+    return origin if url_port == origin.port else None
 
 
 def _server_agent_installed() -> bool:

@@ -1215,6 +1215,7 @@ class ServerOriginTests(SimpleTestCase):
             self._home_with_program(home, program)
             origin = describe_server_origin(home=home)
         assert origin is not None
+        self.assertEqual(origin.port, 8000)
         self.assertEqual(origin.kind, "other")
         self.assertEqual(origin.describe(), str(program))
 
