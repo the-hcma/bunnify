@@ -61,6 +61,12 @@ def pipx_bunnify_display() -> str:
     return f"~/.local/bin/{_app_name()}"
 
 
+def pipx_bin_dir() -> Path:
+    """Where pipx exposes apps: ``PIPX_BIN_DIR`` when set, else ``~/.local/bin``."""
+    override = os.environ.get("PIPX_BIN_DIR", "").strip()
+    return Path(override) if override else Path.home() / ".local" / "bin"
+
+
 def pipx_bunnify_path() -> Path | None:
     """Return the pipx ``bunnify`` app path when it exists."""
     override = os.environ.get("PIPX_BIN_DIR", "").strip()

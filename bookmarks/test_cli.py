@@ -5447,6 +5447,7 @@ class ConfigUnitTests(TestCase):
             patch("app.cli.assess_local_coherence", return_value=report),
             # Never read the real LaunchAgent plist of whoever runs the tests.
             patch("app.server_agent.describe_server_origin", return_value=origin),
+            patch("app.server_agent.is_agent_loaded", return_value=True),
         ):
             _report_post_upgrade_coherence(
                 print_fn=messages.append,

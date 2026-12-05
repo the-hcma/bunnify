@@ -6,10 +6,12 @@ import argparse
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from html import unescape
@@ -304,11 +306,23 @@ def describe_server_origin(*, home: Path | None = None) -> ServerOrigin | None:
     if _in_pipx_venv(resolved):
         return ServerOrigin("pipx", program, str(plist), port=port, pinned=pinned)
     for parent in list(resolved.parents)[:4]:
-        if (parent / "pyproject.toml").is_file() and (parent / "app").is_dir():
+        if _is_bunnify_checkout(parent):
             return ServerOrigin(
                 "checkout", program, str(plist), str(parent), port=port, pinned=pinned
             )
     return ServerOrigin("other", program, str(plist), port=port, pinned=pinned)
+
+
+def _is_bunnify_checkout(root: Path) -> bool:
+    """Whether *root* is Bunnify's own source tree, not any project with ``app``."""
+    if not (root / "app").is_dir():
+        return False
+    try:
+        with (root / "pyproject.toml").open("rb") as handle:
+            name = tomllib.load(handle).get("project", {}).get("name")
+    except OSError, tomllib.TOMLDecodeError:
+        return False
+    return isinstance(name, str) and name.lower() == "bunnify"
 
 
 def _in_pipx_venv(resolved: Path) -> bool:
@@ -325,23 +339,43 @@ def _in_pipx_venv(resolved: Path) -> bool:
     return "pipx" in parts and "venvs" in parts
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
 def server_origin_for_url(
-    base_url: str, *, home: Path | None = None
+    base_url: str,
+    *,
+    home: Path | None = None,
+    launchctl: LaunchctlFn | None = None,
 ) -> ServerOrigin | None:
-    """The LaunchAgent's origin, only when it serves the server at *base_url*.
+    """The LaunchAgent's origin, only when it is the server at *base_url*.
 
     Local mode does not prove the configured server belongs to the installed
-    LaunchAgent (a setup can reuse a server on another port), so the plist's
-    port must match the URL's before its program is called that server's origin.
+    LaunchAgent, so all of these must hold before its program is called that
+    server's origin: the URL addresses this machine, its port is the plist's,
+    and launchd has the agent loaded (a plist left on disk after a stop says
+    nothing about whatever now listens on that port).
     """
     origin = describe_server_origin(home=home)
     if origin is None:
         return None
     try:
-        url_port = urlparse(base_url).port
+        parsed = urlparse(base_url)
+        url_port = parsed.port
     except ValueError:
         return None
-    return origin if url_port == origin.port else None
+    if (parsed.hostname or "").lower() not in _LOOPBACK_HOSTS:
+        return None
+    if url_port != origin.port:
+        return None
+    return origin if is_agent_loaded(launchctl=launchctl) else None
+
+
+def _pipx_server_command() -> str:
+    """The pipx install's ``bunnify-server`` upgrade command, quoted for a shell."""
+    from app.pipx_install import pipx_bin_dir
+
+    return f"{shlex.quote(str(pipx_bin_dir() / COMMAND_NAME))} upgrade"
 
 
 def server_upgrade_hint(origin: ServerOrigin | None) -> str:
@@ -352,7 +386,7 @@ def server_upgrade_hint(origin: ServerOrigin | None) -> str:
     checkout, and a pinned program survives the upgrade until the pin is
     cleared, so those cases name what actually moves the server.
     """
-    pipx_command = "~/.local/bin/bunnify-server upgrade"
+    pipx_command = _pipx_server_command()
     clear_pin = f"{PROGRAM_ENV_VAR}={PROGRAM_AUTO} {pipx_command}"
     if origin is not None and origin.kind == "checkout":
         command = clear_pin if origin.pinned else pipx_command

@@ -93,7 +93,7 @@ bunnify spotty-bunny             # same (reserved CLI token)
 bunnify spotty-bunny install     # LaunchAgent (KeepAlive + RunAtLoad), and the Bunnify Links app
 bunnify spotty-bunny status
 bunnify spotty-bunny links status    # the Bunnify Links app that routes clicked links
-bunnify spotty-bunny diagnostics     # what About shows, as plain text to paste into a bug or an agent
+bunnify spotty-bunny diagnostics     # the About panel's server and build facts as plain text, for a bug or an agent
 
 # development checkout (the wrapper runs `uv run`)
 ./scripts/spotty-bunny
@@ -127,7 +127,7 @@ bunnify spotty-bunny upgrade     # rewrite plist + bounce launchd
 
 ### Diagnose a dead hotkey with `bunnify doctor`
 
-The About panel's text is selectable, so you can copy it (Cmd-C). It also says where the local server runs from (the pipx install, a source checkout or something else), and when that is a source checkout it says to update that checkout instead of suggesting a plain `bunnify-server upgrade` that would keep it there; it names the pipx install's `~/.local/bin/bunnify-server upgrade` as the way to move the server, with `BUNNIFY_SERVER_PROGRAM=auto` in front when the program is pinned (a pinned program on any install gets that hint). `diagnostics` reports the CLI's own build, not a running overlay's. `bunnify spotty-bunny diagnostics` prints the same facts, plus the server's program and LaunchAgent plist path, as plain text.
+The About panel's text is selectable, so you can copy it (Cmd-C). When the local server is the one the Bunnify LaunchAgent runs (it is loaded, the URL is this machine, and the port is the plist's), About also says where that server runs from (the pipx install, a source checkout or something else). For a source checkout it says to update that checkout instead of suggesting a plain `bunnify-server upgrade` that would keep it there; it names the pipx install's `bunnify-server upgrade` (found through `PIPX_BIN_DIR`) as the way to move the server, with `BUNNIFY_SERVER_PROGRAM=auto` in front when the program is pinned (a pinned program on any install gets that hint). For a manually started server, or a LaunchAgent on another port, those origin details are left out. `bunnify spotty-bunny diagnostics` prints the About panel's server and build facts (not the update notice or the bookmarks repository's GitHub link), plus the server's program, pin, port and LaunchAgent plist path when that origin applies, as plain text. It reports the CLI's own build, not a running overlay's.
 
 If the chord stops working (classically after a Homebrew Python upgrade or a pipx reinstall), **run `bunnify doctor` first**; it is the supported way to find out what is wrong. It reports server reachability and, when Spotty Bunny is installed or running, checks it too; `bunnify spotty-bunny doctor` runs only the Spotty Bunny part. Exit `0` means doctor found no problem it could verify. When a grant is missing and doctor runs in a terminal, it offers to fix it: it walks through each missing permission pane by pane (as `install` does), then restarts the agent and asks you to confirm the chord works.
 

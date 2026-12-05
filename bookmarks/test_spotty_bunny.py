@@ -576,6 +576,7 @@ class SpottyBunnyAboutInfoTests(SimpleTestCase):
                     return_value=True,
                 ),
                 patch("app.server_agent.describe_server_origin", return_value=origin),
+                patch("app.server_agent.is_agent_loaded", return_value=True),
             ):
                 self.assertEqual(_server_origin(url), expected)
         with patch(
@@ -1044,6 +1045,25 @@ class SpottyBunnyAboutInfoTests(SimpleTestCase):
         from app.spotty_bunny_agent import UNKNOWN_COMMAND_MESSAGE
 
         self.assertIn("diagnostics", UNKNOWN_COMMAND_MESSAGE)
+
+    def test_diagnostics_subcommand_rejects_arguments_before_collecting(self) -> None:
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest.mock import patch
+
+        from app.spotty_bunny_cli import main
+
+        for argv in (["diagnostics", "--invalid"], ["diagnostics", "--help"]):
+            with (
+                self.subTest(argv=argv),
+                patch("app.spotty_bunny_about_info.load_about_runtime_info") as load,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                main(argv)
+            load.assert_not_called()
+            self.assertEqual(caught.exception.code, 0 if "--help" in argv else 2)
 
     def test_diagnostics_subcommand_prints_the_report(self) -> None:
         import io

@@ -117,7 +117,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the installed Spotty Bunny command."""
     args = list(argv) if argv is not None else sys.argv[1:]
     if args and args[0] == "diagnostics":
-        return diagnostics_command()
+        return diagnostics_command(args[1:])
     if args:
         if sys.platform == "win32":
             from app.spotty_bunny_agent_win32 import (
@@ -162,8 +162,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     return run_spotty_bunny()
 
 
-def diagnostics_command() -> int:
+def diagnostics_command(argv: Sequence[str] = ()) -> int:
     """Print the About panel's facts as plain text, for a bug report or an agent."""
+    parser = argparse.ArgumentParser(
+        prog=f"{COMMAND_NAME} diagnostics",
+        description=(
+            "Print the About panel's facts (builds, server, where it runs "
+            "from) as plain text."
+        ),
+    )
+    parser.parse_args(list(argv))
     from app.spotty_bunny_about_info import diagnostics_text, load_about_runtime_info
 
     package_version, commit = get_build_info()
