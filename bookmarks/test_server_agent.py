@@ -1244,6 +1244,45 @@ class ServerOriginTests(SimpleTestCase):
             "BUNNIFY_SERVER_PROGRAM=auto ~/.local/bin/bunnify-server upgrade", pinned
         )
 
+    def test_every_origin_kind_records_the_pin(self) -> None:
+        from app.server_agent import (
+            agent_plist_path,
+            describe_server_origin,
+            format_agent_plist,
+        )
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "src" / "bunnify"
+            (checkout / "app").mkdir(parents=True)
+            (checkout / "scripts").mkdir()
+            (checkout / "pyproject.toml").write_text("", encoding="utf-8")
+            pipx = root / ".local/pipx/venvs/bunnify/bin"
+            pipx.mkdir(parents=True)
+            other = root / "elsewhere"
+            other.mkdir()
+            programs = {
+                "checkout": checkout / "scripts" / "bunnify-server",
+                "pipx": pipx / "bunnify-server",
+                "other": other / "bunnify-server",
+            }
+            for kind, program in programs.items():
+                program.write_text("", encoding="utf-8")
+                home = root / f"home-{kind}"
+                plist = agent_plist_path(home=home)
+                plist.parent.mkdir(parents=True)
+                plist.write_text(
+                    format_agent_plist(
+                        home=home, program_arguments=[str(program)], pinned=True
+                    ),
+                    encoding="utf-8",
+                )
+                with self.subTest(kind=kind):
+                    origin = describe_server_origin(home=home)
+                    assert origin is not None
+                    self.assertEqual(origin.kind, kind)
+                    self.assertTrue(origin.pinned)
+
     def test_origin_records_a_pinned_program(self) -> None:
         from app.server_agent import (
             agent_plist_path,

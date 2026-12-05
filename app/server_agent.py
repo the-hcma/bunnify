@@ -306,7 +306,9 @@ def describe_server_origin(*, home: Path | None = None) -> ServerOrigin | None:
         return ServerOrigin("pipx", program, str(plist), port=port, pinned=pinned)
     for parent in list(resolved.parents)[:4]:
         if (parent / "pyproject.toml").is_file() and (parent / "app").is_dir():
-            return ServerOrigin("checkout", program, str(plist), str(parent), port=port)
+            return ServerOrigin(
+                "checkout", program, str(plist), str(parent), port=port, pinned=pinned
+            )
     return ServerOrigin("other", program, str(plist), port=port, pinned=pinned)
 
 
