@@ -1032,6 +1032,8 @@ class SpottyBunnyAboutInfoTests(SimpleTestCase):
             "Server origin kind: checkout",
             "Server program: /src/b/scripts/bunnify-server",
             "Server LaunchAgent plist: /Lib/x.plist",
+            "Server LaunchAgent port: 8000",
+            "Server program pinned: no",
             "Warning: ",
         ):
             self.assertIn(expected, text)

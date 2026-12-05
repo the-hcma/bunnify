@@ -111,6 +111,7 @@ def diagnostics_text(
             f"Server origin kind: {origin.kind}",
             f"Server program: {origin.program}",
             f"Server LaunchAgent port: {origin.port}",
+            f"Server program pinned: {'yes' if origin.pinned else 'no'}",
             f"Server LaunchAgent plist: {origin.plist}",
         ]
     lines.append(f"Bookmarks: {runtime.bookmarks_display}")

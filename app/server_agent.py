@@ -271,6 +271,7 @@ class ServerOrigin:
     plist: str
     root: str | None = None
     port: int = DEFAULT_PORT
+    pinned: bool = False
 
     def describe(self) -> str:
         """One line for the About panel, its diagnostics and the upgrade hint."""
@@ -295,17 +296,18 @@ def describe_server_origin(*, home: Path | None = None) -> ServerOrigin | None:
         return None
     program = argv[0]
     port = _port_from_argv(argv) or DEFAULT_PORT
+    pinned = _plist_program_pinned(plist)
     try:
         resolved = Path(program).resolve(strict=False)
     except OSError, RuntimeError:
         resolved = Path(program)
     parts = [part.lower() for part in resolved.parts]
     if "pipx" in parts and "venvs" in parts:
-        return ServerOrigin("pipx", program, str(plist), port=port)
+        return ServerOrigin("pipx", program, str(plist), port=port, pinned=pinned)
     for parent in list(resolved.parents)[:4]:
         if (parent / "pyproject.toml").is_file() and (parent / "app").is_dir():
             return ServerOrigin("checkout", program, str(plist), str(parent), port=port)
-    return ServerOrigin("other", program, str(plist), port=port)
+    return ServerOrigin("other", program, str(plist), port=port, pinned=pinned)
 
 
 def server_origin_for_url(
@@ -335,12 +337,15 @@ def server_upgrade_hint(origin: ServerOrigin | None) -> str:
     checkout, so name the checkout and the pipx alternative instead.
     """
     if origin is not None and origin.kind == "checkout":
+        command = "~/.local/bin/bunnify-server upgrade"
+        if origin.pinned:
+            # A pinned program survives an upgrade until the pin is cleared.
+            command = f"{PROGRAM_ENV_VAR}={PROGRAM_AUTO} {command}"
         return (
             f"The server runs from a source checkout ({origin.root}), which "
-            "`bunnify-server upgrade` keeps in place: update that checkout, or "
-            "run the pipx install's `bunnify-server upgrade` "
-            "(for example ~/.local/bin/bunnify-server upgrade) to move the "
-            "server to it."
+            "a plain `bunnify-server upgrade` keeps in place: update that "
+            f"checkout, or run `{command}` (the pipx install's command) to move "
+            "the server to the pipx install."
         )
     return "Run: bunnify-server upgrade"
 

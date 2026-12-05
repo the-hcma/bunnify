@@ -1236,6 +1236,38 @@ class ServerOriginTests(SimpleTestCase):
         checkout = server_upgrade_hint(ServerOrigin("checkout", "/s/b", "/q", "/s"))
         self.assertIn("source checkout (/s)", checkout)
         self.assertIn("~/.local/bin/bunnify-server upgrade", checkout)
+        self.assertNotIn("BUNNIFY_SERVER_PROGRAM", checkout)
+        pinned = server_upgrade_hint(
+            ServerOrigin("checkout", "/s/b", "/q", "/s", pinned=True)
+        )
+        self.assertIn(
+            "BUNNIFY_SERVER_PROGRAM=auto ~/.local/bin/bunnify-server upgrade", pinned
+        )
+
+    def test_origin_records_a_pinned_program(self) -> None:
+        from app.server_agent import (
+            agent_plist_path,
+            describe_server_origin,
+            format_agent_plist,
+        )
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            program = home / "elsewhere" / "bunnify-server"
+            program.parent.mkdir()
+            program.write_text("", encoding="utf-8")
+            plist = agent_plist_path(home=home)
+            plist.parent.mkdir(parents=True)
+            for pinned in (True, False):
+                plist.write_text(
+                    format_agent_plist(
+                        home=home, program_arguments=[str(program)], pinned=pinned
+                    ),
+                    encoding="utf-8",
+                )
+                origin = describe_server_origin(home=home)
+                assert origin is not None
+                self.assertEqual(origin.pinned, pinned)
 
     def test_origin_for_url_requires_the_same_port(self) -> None:
         from app.server_agent import (
