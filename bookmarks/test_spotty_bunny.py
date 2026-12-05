@@ -1026,7 +1026,8 @@ class SpottyBunnyAboutInfoTests(SimpleTestCase):
             commit="abc123",
         )
         for expected in (
-            "Spotty Bunny: 1.4.0 (abc123)",
+            "This CLI: 1.4.0 (abc123)",
+            "Running overlay build: not reported here",
             "Server build: 0.9.0 (oldoldoldold)",
             "Server vs this install: server_behind",
             "Server origin kind: checkout",

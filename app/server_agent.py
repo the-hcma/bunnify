@@ -301,8 +301,7 @@ def describe_server_origin(*, home: Path | None = None) -> ServerOrigin | None:
         resolved = Path(program).resolve(strict=False)
     except OSError, RuntimeError:
         resolved = Path(program)
-    parts = [part.lower() for part in resolved.parts]
-    if "pipx" in parts and "venvs" in parts:
+    if _in_pipx_venv(resolved):
         return ServerOrigin("pipx", program, str(plist), port=port, pinned=pinned)
     for parent in list(resolved.parents)[:4]:
         if (parent / "pyproject.toml").is_file() and (parent / "app").is_dir():
@@ -310,6 +309,20 @@ def describe_server_origin(*, home: Path | None = None) -> ServerOrigin | None:
                 "checkout", program, str(plist), str(parent), port=port, pinned=pinned
             )
     return ServerOrigin("other", program, str(plist), port=port, pinned=pinned)
+
+
+def _in_pipx_venv(resolved: Path) -> bool:
+    """Whether *resolved* is inside a pipx venv, including a custom ``PIPX_HOME``."""
+    from app.pipx_install import pipx_home_candidates
+
+    for home in pipx_home_candidates():
+        try:
+            resolved.relative_to((home / "venvs").resolve(strict=False))
+        except ValueError:
+            continue
+        return True
+    parts = [part.lower() for part in resolved.parts]
+    return "pipx" in parts and "venvs" in parts
 
 
 def server_origin_for_url(
@@ -334,20 +347,26 @@ def server_origin_for_url(
 def server_upgrade_hint(origin: ServerOrigin | None) -> str:
     """The command to realign an outdated local server, given where it runs.
 
-    ``bunnify-server upgrade`` only helps when it runs from the install the
-    server should use: from a source checkout it keeps the server on that
-    checkout, so name the checkout and the pipx alternative instead.
+    A plain ``bunnify-server upgrade`` only helps when the server is not on a
+    source checkout and its program is not pinned: a checkout stays on that
+    checkout, and a pinned program survives the upgrade until the pin is
+    cleared, so those cases name what actually moves the server.
     """
+    pipx_command = "~/.local/bin/bunnify-server upgrade"
+    clear_pin = f"{PROGRAM_ENV_VAR}={PROGRAM_AUTO} {pipx_command}"
     if origin is not None and origin.kind == "checkout":
-        command = "~/.local/bin/bunnify-server upgrade"
-        if origin.pinned:
-            # A pinned program survives an upgrade until the pin is cleared.
-            command = f"{PROGRAM_ENV_VAR}={PROGRAM_AUTO} {command}"
+        command = clear_pin if origin.pinned else pipx_command
         return (
             f"The server runs from a source checkout ({origin.root}), which "
             "a plain `bunnify-server upgrade` keeps in place: update that "
             f"checkout, or run `{command}` (the pipx install's command) to move "
             "the server to the pipx install."
+        )
+    if origin is not None and origin.pinned:
+        return (
+            f"The server's program is pinned to {origin.program}, which a plain "
+            "`bunnify-server upgrade` keeps: update that install, or run "
+            f"`{clear_pin}` to clear the pin and use the pipx install."
         )
     return "Run: bunnify-server upgrade"
 

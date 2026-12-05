@@ -1243,6 +1243,13 @@ class ServerOriginTests(SimpleTestCase):
         self.assertIn(
             "BUNNIFY_SERVER_PROGRAM=auto ~/.local/bin/bunnify-server upgrade", pinned
         )
+        elsewhere = server_upgrade_hint(
+            ServerOrigin("other", "/opt/old/bin/bunnify-server", "/q", pinned=True)
+        )
+        self.assertIn("pinned to /opt/old/bin/bunnify-server", elsewhere)
+        self.assertIn("BUNNIFY_SERVER_PROGRAM=auto", elsewhere)
+        pipx_pinned = server_upgrade_hint(ServerOrigin("pipx", "/p", "/q", pinned=True))
+        self.assertIn("BUNNIFY_SERVER_PROGRAM=auto", pipx_pinned)
 
     def test_every_origin_kind_records_the_pin(self) -> None:
         from app.server_agent import (
@@ -1282,6 +1289,24 @@ class ServerOriginTests(SimpleTestCase):
                     assert origin is not None
                     self.assertEqual(origin.kind, kind)
                     self.assertTrue(origin.pinned)
+
+    def test_a_custom_pipx_home_is_still_the_pipx_install(self) -> None:
+        import os
+
+        from app.server_agent import describe_server_origin
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pipx_home = root / "opt" / "apps"
+            program = pipx_home / "venvs" / "bunnify" / "bin" / "bunnify-server"
+            program.parent.mkdir(parents=True)
+            program.write_text("", encoding="utf-8")
+            home = root / "home"
+            self._home_with_program(home, program)
+            with patch.dict(os.environ, {"PIPX_HOME": str(pipx_home)}):
+                origin = describe_server_origin(home=home)
+        assert origin is not None
+        self.assertEqual(origin.kind, "pipx")
 
     def test_origin_records_a_pinned_program(self) -> None:
         from app.server_agent import (

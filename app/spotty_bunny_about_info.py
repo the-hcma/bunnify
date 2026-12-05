@@ -95,9 +95,11 @@ def diagnostics_text(
     """A plain-text report of what About shows, to paste into a bug or an agent."""
     lines = [
         "Spotty Bunny diagnostics",
-        f"Spotty Bunny: {package_version} ({commit})",
+        # These describe the process running the command, not a Spotty Bunny
+        # overlay that may still be running an older build.
+        f"This CLI: {package_version} ({commit})",
         f"This install: {runtime.local_build_label}",
-        f"This Spotty Bunny process outdated: {'yes' if runtime.self_stale else 'no'}",
+        "Running overlay build: not reported here (see the About panel)",
         f"Server: {runtime.server_display} ({runtime.server_mode})",
         f"Server build: {runtime.server_build_label or 'unreachable'}",
         f"Server vs this install: {runtime.server_skew}",

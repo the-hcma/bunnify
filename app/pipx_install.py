@@ -119,6 +119,11 @@ def _app_name() -> str:
     return "bunnify.exe" if sys.platform == "win32" else "bunnify"
 
 
+def pipx_home_candidates() -> list[Path]:
+    """The pipx home directories to look in (``PIPX_HOME`` first)."""
+    return _pipx_home_candidates()
+
+
 def _pipx_home_candidates() -> list[Path]:
     """Return likely pipx home directories (``PIPX_HOME`` and common defaults)."""
     candidates: list[Path] = []
