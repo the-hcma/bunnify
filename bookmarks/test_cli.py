@@ -4726,6 +4726,413 @@ class ConfigUnitTests(TestCase):
         refresh_agents.assert_called_once()
         self.assertTrue(refresh_agents.call_args.kwargs["include_spotty"])
 
+    def test_upgrade_refreshes_the_agents_in_the_upgraded_binary(self) -> None:
+        """The refresh runs in the new install, not with modules loaded pre-upgrade."""
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from app.cli import main
+
+        pipx_done = subprocess.CompletedProcess(
+            ["pipx", "upgrade", "bunnify"], 0, "", ""
+        )
+        refreshed = subprocess.CompletedProcess(
+            [], 0, "Refreshing Bunnify server LaunchAgent…\n", ""
+        )
+        calls: list[list[str]] = []
+
+        def fake_run(argv, **_kwargs):
+            calls.append(list(argv))
+            return pipx_done if argv[0] == "/usr/bin/pipx" else refreshed
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "bunnify"
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            with (
+                patch("app.cli.sys.platform", "darwin"),
+                patch("app.cli.is_source_checkout", return_value=False),
+                patch("app.cli.shutil.which", return_value="/usr/bin/pipx"),
+                patch("app.cli.macos_extra_installed", return_value=False),
+                patch("app.cli._pypi_latest_version", return_value="0.5.0"),
+                patch("app.cli._pipx_bunnify_path", return_value=app),
+                patch(
+                    "app.cli._read_executable_build",
+                    side_effect=["0.4.0 (old)", "0.5.0 (new)"],
+                ),
+                patch("app.cli.subprocess.run", side_effect=fake_run),
+                patch("app.cli._refresh_macos_launch_agents") as in_process,
+            ):
+                result = CliRunner().invoke(main, ["upgrade"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        in_process.assert_not_called()
+        self.assertIn([str(app), "--refresh-agents", "all"], calls)
+        self.assertIn("Refreshing Bunnify server LaunchAgent", result.output)
+
+    def test_refresh_hand_off_modes_and_failures(self) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+
+        from app.cli import _refresh_agents_after_upgrade
+        from app.theme import Theme
+
+        theme = Theme(enabled=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "bunnify"
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            lines: list[str] = []
+            runner = MagicMock(
+                return_value=subprocess.CompletedProcess([], 0, "out\n", "warn\n")
+            )
+            _refresh_agents_after_upgrade(
+                pipx_app=app,
+                include_spotty=False,
+                runner=runner,
+                print_fn=lines.append,
+                theme=theme,
+            )
+            self.assertEqual(
+                runner.call_args.args[0], [str(app), "--refresh-agents", "server"]
+            )
+            self.assertEqual(lines, ["out", "warn"])
+
+            lines.clear()
+            runner.return_value = subprocess.CompletedProcess([], 1, "", "")
+            _refresh_agents_after_upgrade(
+                pipx_app=app,
+                include_spotty=True,
+                runner=runner,
+                print_fn=lines.append,
+                theme=theme,
+            )
+            self.assertTrue(any("did not finish" in line for line in lines))
+
+            lines.clear()
+            runner.side_effect = OSError("exec format error")
+            with patch("app.cli._refresh_agents_in_process") as in_process:
+                _refresh_agents_after_upgrade(
+                    pipx_app=app,
+                    include_spotty=True,
+                    runner=runner,
+                    print_fn=lines.append,
+                    theme=theme,
+                )
+            in_process.assert_not_called()
+            self.assertTrue(
+                any("Could not run the upgraded bunnify" in line for line in lines)
+            )
+
+    def test_refresh_falls_back_when_the_upgraded_bunnify_lacks_the_option(
+        self,
+    ) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+
+        from app.cli import _refresh_agents_after_upgrade
+        from app.theme import Theme
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "bunnify"
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            lines: list[str] = []
+            runner = MagicMock(
+                return_value=subprocess.CompletedProcess(
+                    [], 2, "", "Error: No such option: --refresh-agents\n"
+                )
+            )
+            with patch("app.cli._refresh_agents_in_process") as in_process:
+                _refresh_agents_after_upgrade(
+                    pipx_app=app,
+                    include_spotty=True,
+                    runner=runner,
+                    print_fn=lines.append,
+                    theme=Theme(enabled=False),
+                )
+        in_process.assert_called_once()
+        self.assertEqual(lines, [])
+
+    def test_windows_refresh_failure_is_propagated(self) -> None:
+        from unittest.mock import patch
+
+        from app.cli import _refresh_agents_in_process
+        from app.theme import Theme
+
+        for refreshed in (True, False):
+            with self.subTest(refreshed=refreshed):
+                with (
+                    patch("app.cli.sys.platform", "win32"),
+                    patch(
+                        "app.cli._refresh_windows_spotty_bunny_task",
+                        return_value=refreshed,
+                    ),
+                ):
+                    self.assertIs(
+                        _refresh_agents_in_process(
+                            include_spotty=True,
+                            print_fn=lambda _m: None,
+                            theme=Theme(enabled=False),
+                        ),
+                        refreshed,
+                    )
+
+    def test_interactive_refresh_inherits_all_streams(self) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+
+        from app.cli import _refresh_agents_after_upgrade
+        from app.theme import Theme
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "bunnify"
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            runner = MagicMock(
+                return_value=subprocess.CompletedProcess([], 0, None, "")
+            )
+            for tty in (True, False):
+                with (
+                    self.subTest(tty=tty),
+                    patch("app.cli.sys.stdin.isatty", return_value=tty),
+                    patch("app.cli.sys.stdout.isatty", return_value=tty),
+                ):
+                    runner.reset_mock()
+                    _refresh_agents_after_upgrade(
+                        pipx_app=app,
+                        include_spotty=True,
+                        runner=runner,
+                        print_fn=lambda _m: None,
+                        theme=Theme(enabled=False),
+                    )
+                    kwargs = runner.call_args.kwargs
+                    if tty:
+                        self.assertNotIn("stderr", kwargs)
+                        self.assertNotIn("stdout", kwargs)
+                        self.assertNotIn("capture_output", kwargs)
+                    else:
+                        self.assertTrue(kwargs["capture_output"])
+
+    def test_delegated_refresh_skips_the_parent_coherence_check(self) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from app.cli import main
+
+        done = subprocess.CompletedProcess(["pipx"], 0, "", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "bunnify"
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            with (
+                patch("app.cli.sys.platform", "darwin"),
+                patch("app.cli.is_source_checkout", return_value=False),
+                patch("app.cli.shutil.which", return_value="/usr/bin/pipx"),
+                patch("app.cli.macos_extra_installed", return_value=False),
+                patch("app.cli._pypi_latest_version", return_value="0.5.0"),
+                patch("app.cli._pipx_bunnify_path", return_value=app),
+                patch("app.cli._read_executable_build", return_value="0.5.0 (new)"),
+                patch("app.cli.subprocess.run", return_value=done),
+                patch("app.cli._report_post_upgrade_coherence") as coherence,
+            ):
+                result = CliRunner().invoke(main, ["upgrade"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        coherence.assert_not_called()
+
+    def test_hand_off_passes_the_env_file(self) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock
+
+        from app.cli import _refresh_agents_after_upgrade
+        from app.theme import Theme
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "bunnify"
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            runner = MagicMock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+            status = _refresh_agents_after_upgrade(
+                pipx_app=app,
+                include_spotty=True,
+                runner=runner,
+                print_fn=lambda _m: None,
+                theme=Theme(enabled=False),
+                env_path=Path("/cfg/config.toml"),
+            )
+        self.assertEqual(status, "delegated")
+        self.assertEqual(
+            runner.call_args.args[0],
+            [
+                str(app),
+                "--env-file",
+                str(Path("/cfg/config.toml")),
+                "--refresh-agents",
+                "all",
+            ],
+        )
+
+    def test_failed_refresh_fails_the_upgrade_and_skips_recovery(self) -> None:
+        import subprocess
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from app.cli import main
+
+        done = subprocess.CompletedProcess(["pipx"], 0, "", "")
+        with (
+            patch("app.cli.sys.platform", "darwin"),
+            patch("app.cli.is_source_checkout", return_value=False),
+            patch("app.cli.shutil.which", return_value="/usr/bin/pipx"),
+            patch("app.cli.macos_extra_installed", return_value=False),
+            patch("app.cli._pypi_latest_version", return_value="0.5.0"),
+            patch("app.cli._pipx_bunnify_path", return_value=Path("/nope/bunnify")),
+            patch("app.cli._read_executable_build", return_value="0.5.0 (new)"),
+            patch("app.cli.subprocess.run", return_value=done),
+            patch("app.cli._refresh_macos_launch_agents", return_value=False),
+            patch("app.cli._report_post_upgrade_coherence") as coherence,
+        ):
+            result = CliRunner().invoke(main, ["upgrade"])
+        self.assertNotEqual(result.exit_code, 0, result.output)
+        self.assertIn("agent refresh failed", result.output)
+        coherence.assert_not_called()
+
+    def test_setup_after_upgrade_option_runs_setup_and_the_parent_delegates(
+        self,
+    ) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+
+        from app.cli import _run_setup_in_upgraded_binary, main
+        from app.client import ClientError
+
+        with patch("app.cli.run_setup") as setup:
+            result = CliRunner().invoke(main, ["--setup-after-upgrade"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertTrue(setup.call_args.kwargs["skip_keep_confirmation"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "bunnify"
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            runner = MagicMock(return_value=subprocess.CompletedProcess([], 0))
+            _run_setup_in_upgraded_binary(pipx_app=app, env_path=None, runner=runner)
+            self.assertEqual(
+                runner.call_args.args[0], [str(app), "--setup-after-upgrade"]
+            )
+            runner.return_value = subprocess.CompletedProcess([], 3)
+            with self.assertRaises(ClientError):
+                _run_setup_in_upgraded_binary(
+                    pipx_app=app, env_path=None, runner=runner
+                )
+            runner.side_effect = OSError("boom")
+            with self.assertRaises(ClientError):
+                _run_setup_in_upgraded_binary(
+                    pipx_app=app, env_path=None, runner=runner
+                )
+
+    def test_failed_refresh_stops_before_the_reconfigure_setup(self) -> None:
+        import subprocess
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+
+        from app.cli import run_upgrade
+        from app.client import ClientError
+        from app.theme import Theme
+
+        done = subprocess.CompletedProcess(["pipx"], 0, "", "")
+        prefs = MagicMock(base_url="http://localhost:8000")
+        with (
+            patch("app.cli.sys.platform", "darwin"),
+            patch("app.cli.is_source_checkout", return_value=False),
+            patch("app.cli.macos_extra_installed", return_value=False),
+            patch("app.cli._pypi_latest_version", return_value="0.5.0"),
+            patch("app.cli._pipx_bunnify_path", return_value=Path("/nope/bunnify")),
+            patch("app.cli._read_executable_build", return_value="0.5.0 (new)"),
+            patch("app.cli.load_preferences", return_value=prefs),
+            patch("app.cli.format_server_preferences_summary", return_value=[]),
+            patch("app.cli._refresh_macos_launch_agents", return_value=False),
+            patch("app.cli._report_post_upgrade_coherence"),
+            patch("app.cli.run_setup") as setup,
+        ):
+            with self.assertRaises(ClientError):
+                run_upgrade(
+                    print_fn=lambda _m: None,
+                    pipx_bin="/usr/bin/pipx",
+                    prompt_fn=lambda _p: "n",  # decline "Keep this configuration?"
+                    run_fn=lambda *_a, **_k: done,
+                    theme=Theme(enabled=False),
+                )
+        setup.assert_not_called()
+
+    def test_usage_error_from_a_terminal_run_falls_back_in_process(self) -> None:
+        import subprocess
+
+        from app.cli import _lacks_refresh_option
+
+        self.assertTrue(
+            _lacks_refresh_option(subprocess.CompletedProcess([], 2, None, None))
+        )
+        self.assertFalse(
+            _lacks_refresh_option(subprocess.CompletedProcess([], 1, None, None))
+        )
+        self.assertFalse(
+            _lacks_refresh_option(
+                subprocess.CompletedProcess([], 2, "", "Error: other problem")
+            )
+        )
+
+    def test_refresh_falls_back_in_process_without_an_upgraded_binary(self) -> None:
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+
+        from app.cli import _refresh_agents_after_upgrade
+        from app.theme import Theme
+
+        runner = MagicMock()
+        with patch("app.cli._refresh_agents_in_process") as in_process:
+            _refresh_agents_after_upgrade(
+                pipx_app=Path("/does/not/exist/bunnify"),
+                include_spotty=True,
+                runner=runner,
+                print_fn=lambda _m: None,
+                theme=Theme(enabled=False),
+            )
+        runner.assert_not_called()
+        in_process.assert_called_once()
+
+    def test_the_hidden_refresh_agents_option_runs_the_refresh_and_exits(self) -> None:
+        from unittest.mock import patch
+
+        from app.cli import main
+
+        for refreshed, code in ((True, 0), (False, 1)):
+            with self.subTest(refreshed=refreshed):
+                with (
+                    patch(
+                        "app.cli._refresh_agents_in_process", return_value=refreshed
+                    ) as refresh,
+                    patch("app.cli._report_post_upgrade_coherence") as coherence,
+                ):
+                    result = CliRunner().invoke(main, ["--refresh-agents", "server"])
+                self.assertEqual(result.exit_code, code, result.output)
+                self.assertFalse(refresh.call_args.kwargs["include_spotty"])
+                # The upgraded process also runs the coherence check, but
+                # only after a refresh that worked.
+                self.assertEqual(coherence.called, refreshed)
+        with (
+            patch("app.cli._refresh_agents_in_process", return_value=True) as refresh,
+            patch("app.cli._report_post_upgrade_coherence"),
+        ):
+            CliRunner().invoke(main, ["--refresh-agents", "all"])
+        self.assertTrue(refresh.call_args.kwargs["include_spotty"])
+
     def test_upgrade_of_a_git_install_does_not_promise_a_pypi_version(self) -> None:
         import subprocess
         from pathlib import Path
@@ -4803,6 +5210,7 @@ class ConfigUnitTests(TestCase):
             ["pipx", "upgrade", "bunnify"], 0, "", ""
         )
         with (
+            patch("app.cli.sys.platform", "darwin"),
             patch("app.cli.is_source_checkout", return_value=False),
             patch("app.cli.shutil.which", return_value="/usr/bin/pipx"),
             patch(
