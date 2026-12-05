@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 from xml.sax.saxutils import escape
 
 from app.client import check_health
@@ -305,6 +306,25 @@ def describe_server_origin(*, home: Path | None = None) -> ServerOrigin | None:
         if (parent / "pyproject.toml").is_file() and (parent / "app").is_dir():
             return ServerOrigin("checkout", program, str(plist), str(parent), port=port)
     return ServerOrigin("other", program, str(plist), port=port)
+
+
+def server_origin_for_url(
+    base_url: str, *, home: Path | None = None
+) -> ServerOrigin | None:
+    """The LaunchAgent's origin, only when it serves the server at *base_url*.
+
+    Local mode does not prove the configured server belongs to the installed
+    LaunchAgent (a setup can reuse a server on another port), so the plist's
+    port must match the URL's before its program is called that server's origin.
+    """
+    origin = describe_server_origin(home=home)
+    if origin is None:
+        return None
+    try:
+        url_port = urlparse(base_url).port
+    except ValueError:
+        return None
+    return origin if url_port == origin.port else None
 
 
 def server_upgrade_hint(origin: ServerOrigin | None) -> str:

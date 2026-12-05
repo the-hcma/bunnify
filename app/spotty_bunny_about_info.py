@@ -434,24 +434,12 @@ def _local_build_label() -> str:
 
 
 def _server_origin(base_url: str) -> ServerOrigin | None:
-    """The LaunchAgent's origin, only when it serves the server at *base_url*.
-
-    Local mode does not prove the configured server belongs to the installed
-    LaunchAgent (a setup can reuse a server on another port), so the plist's
-    port must match the URL's before its program is called that server's origin.
-    """
+    """The installed LaunchAgent's origin when it serves *base_url*."""
     if not _server_agent_installed():
         return None
-    from app.server_agent import describe_server_origin
+    from app.server_agent import server_origin_for_url
 
-    origin = describe_server_origin()
-    if origin is None:
-        return None
-    try:
-        url_port = urlparse(base_url).port
-    except ValueError:
-        return None
-    return origin if url_port == origin.port else None
+    return server_origin_for_url(base_url)
 
 
 def _server_agent_installed() -> bool:

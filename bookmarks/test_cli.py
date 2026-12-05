@@ -5456,6 +5456,17 @@ class ConfigUnitTests(TestCase):
             )
         return "\n".join(messages)
 
+    def test_post_upgrade_coherence_ignores_an_agent_on_another_port(self) -> None:
+        from app.server_agent import ServerOrigin
+
+        # The configured server is on 8000; the plist's checkout serves 8765.
+        output = self._post_upgrade_local_output(
+            "0.9.0",
+            ServerOrigin("checkout", "/s/b/scripts/bunnify-server", "/p", "/s/b", 8765),
+        )
+        self.assertIn("Run: bunnify-server upgrade", output)
+        self.assertNotIn("source checkout", output)
+
     def test_post_upgrade_coherence_hint_names_a_source_checkout(self) -> None:
         from app.server_agent import ServerOrigin
 

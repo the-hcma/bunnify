@@ -1236,3 +1236,18 @@ class ServerOriginTests(SimpleTestCase):
         checkout = server_upgrade_hint(ServerOrigin("checkout", "/s/b", "/q", "/s"))
         self.assertIn("source checkout (/s)", checkout)
         self.assertIn("~/.local/bin/bunnify-server upgrade", checkout)
+
+    def test_origin_for_url_requires_the_same_port(self) -> None:
+        from app.server_agent import (
+            ServerOrigin,
+            server_origin_for_url,
+        )
+
+        origin = ServerOrigin("pipx", "/p", "/q", port=8000)
+        with patch("app.server_agent.describe_server_origin", return_value=origin):
+            self.assertEqual(server_origin_for_url("http://127.0.0.1:8000"), origin)
+            self.assertIsNone(server_origin_for_url("http://127.0.0.1:8765"))
+            self.assertIsNone(server_origin_for_url("http://localhost"))
+            self.assertIsNone(server_origin_for_url("http://127.0.0.1:99999"))
+        with patch("app.server_agent.describe_server_origin", return_value=None):
+            self.assertIsNone(server_origin_for_url("http://127.0.0.1:8000"))
