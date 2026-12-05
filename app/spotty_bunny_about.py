@@ -348,7 +348,8 @@ def _label(
 ) -> NSTextField:
     field = NSTextField.alloc().initWithFrame_(frame)
     field.setEditable_(False)
-    field.setSelectable_(False)
+    # Selectable so the text can be copied (Cmd-C) into a bug report or an agent.
+    field.setSelectable_(True)
     field.setBezeled_(False)
     field.setDrawsBackground_(False)
     field.setStringValue_(text)

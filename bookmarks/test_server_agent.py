@@ -1159,3 +1159,79 @@ def _write_executable(path: Path, *, content: str = "#!/bin/sh\n") -> Path:
     path.write_text(content, encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+class ServerOriginTests(SimpleTestCase):
+    def _home_with_program(self, home: Path, program: Path) -> None:
+        from app.server_agent import agent_plist_path, format_agent_plist
+
+        plist = agent_plist_path(home=home)
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        plist.write_text(
+            format_agent_plist(home=home, program_arguments=[str(program)]),
+            encoding="utf-8",
+        )
+
+    def test_a_pipx_venv_program_is_the_pipx_install(self) -> None:
+        from app.server_agent import describe_server_origin
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            program = home / ".local/pipx/venvs/bunnify/bin/bunnify-server"
+            program.parent.mkdir(parents=True)
+            program.write_text("", encoding="utf-8")
+            self._home_with_program(home, program)
+            origin = describe_server_origin(home=home)
+        assert origin is not None
+        self.assertEqual(origin.kind, "pipx")
+        self.assertIn("pipx install", origin.describe())
+
+    def test_a_program_in_a_source_checkout_names_the_checkout(self) -> None:
+        from app.server_agent import describe_server_origin
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            root = Path(tmp) / "src" / "bunnify"
+            (root / "app").mkdir(parents=True)
+            (root / "scripts").mkdir()
+            (root / "pyproject.toml").write_text("", encoding="utf-8")
+            program = root / "scripts" / "bunnify-server"
+            program.write_text("", encoding="utf-8")
+            self._home_with_program(home, program)
+            origin = describe_server_origin(home=home)
+        assert origin is not None
+        self.assertEqual(origin.kind, "checkout")
+        self.assertEqual(Path(origin.root or "").name, "bunnify")
+        self.assertIn("source checkout", origin.describe())
+
+    def test_any_other_program_is_reported_as_is(self) -> None:
+        from app.server_agent import describe_server_origin
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            program = Path(tmp) / "elsewhere" / "bunnify-server"
+            program.parent.mkdir()
+            program.write_text("", encoding="utf-8")
+            self._home_with_program(home, program)
+            origin = describe_server_origin(home=home)
+        assert origin is not None
+        self.assertEqual(origin.kind, "other")
+        self.assertEqual(origin.describe(), str(program))
+
+    def test_no_plist_means_no_origin(self) -> None:
+        from app.server_agent import describe_server_origin
+
+        with TemporaryDirectory() as tmp:
+            self.assertIsNone(describe_server_origin(home=Path(tmp)))
+
+    def test_upgrade_hint_depends_on_where_the_server_runs(self) -> None:
+        from app.server_agent import ServerOrigin, server_upgrade_hint
+
+        self.assertEqual(server_upgrade_hint(None), "Run: bunnify-server upgrade")
+        self.assertEqual(
+            server_upgrade_hint(ServerOrigin("pipx", "/p", "/q")),
+            "Run: bunnify-server upgrade",
+        )
+        checkout = server_upgrade_hint(ServerOrigin("checkout", "/s/b", "/q", "/s"))
+        self.assertIn("source checkout (/s)", checkout)
+        self.assertIn("~/.local/bin/bunnify-server upgrade", checkout)

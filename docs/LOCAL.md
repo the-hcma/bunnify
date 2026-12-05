@@ -93,6 +93,7 @@ bunnify spotty-bunny             # same (reserved CLI token)
 bunnify spotty-bunny install     # LaunchAgent (KeepAlive + RunAtLoad), and the Bunnify Links app
 bunnify spotty-bunny status
 bunnify spotty-bunny links status    # the Bunnify Links app that routes clicked links
+bunnify spotty-bunny diagnostics     # what About shows, as plain text to paste into a bug or an agent
 
 # development checkout (the wrapper runs `uv run`)
 ./scripts/spotty-bunny
@@ -125,6 +126,8 @@ bunnify spotty-bunny upgrade     # rewrite plist + bounce launchd
 `upgrade` rewrites the plist when `spotty-bunny` moved (pipx uninstall, venv path / shebang, or `~/.local/bin` wrapper), re-verifies TCC for the new interpreter, warns when the interpreter real path changed, then reloads the agent with `launchctl bootout` and `launchctl bootstrap` so launchd picks up the new ProgramArguments. After moving off pipx or changing Python builds, run `bunnify spotty-bunny upgrade`: it walks you through re-granting Accessibility and Input Monitoring to the new interpreter. Package updates stay on `bunnify upgrade` (`pipx upgrade bunnify`); run that first, then `bunnify spotty-bunny upgrade` so launchd does not keep a stale binary path.
 
 ### Diagnose a dead hotkey with `bunnify doctor`
+
+The About panel's text is selectable, so you can copy it (Cmd-C). It also says where the local server runs from (the pipx install, a source checkout or something else), and when that is a source checkout it says to update that checkout instead of suggesting a `bunnify-server upgrade` that would keep it there. `bunnify spotty-bunny diagnostics` prints the same facts, plus the server's program and LaunchAgent plist path, as plain text.
 
 If the chord stops working (classically after a Homebrew Python upgrade or a pipx reinstall), **run `bunnify doctor` first**; it is the supported way to find out what is wrong. It reports server reachability and, when Spotty Bunny is installed or running, checks it too; `bunnify spotty-bunny doctor` runs only the Spotty Bunny part. Exit `0` means doctor found no problem it could verify. When a grant is missing and doctor runs in a terminal, it offers to fix it: it walks through each missing permission pane by pane (as `install` does), then restarts the agent and asks you to confirm the chord works.
 

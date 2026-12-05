@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
+from typing import Literal
 from xml.sax.saxutils import escape
 
 from app.client import check_health
@@ -258,6 +259,68 @@ def run_agent_command(
         return upgrade_agent(**kwargs)
     print(UNKNOWN_COMMAND_MESSAGE.format(command=command), file=sys.stderr)
     return 2
+
+
+@dataclass(frozen=True)
+class ServerOrigin:
+    """Where the managed server LaunchAgent runs its code from."""
+
+    kind: Literal["pipx", "checkout", "other"]
+    program: str
+    plist: str
+    root: str | None = None
+
+    def describe(self) -> str:
+        """One line for the About panel, ``doctor`` and diagnostics."""
+        if self.kind == "checkout":
+            return f"source checkout {self.root} ({self.program})"
+        if self.kind == "pipx":
+            return f"pipx install ({self.program})"
+        return self.program
+
+
+def describe_server_origin(*, home: Path | None = None) -> ServerOrigin | None:
+    """Classify the installed server LaunchAgent's program, or ``None``.
+
+    The plist's first ``ProgramArguments`` entry is resolved through symlinks:
+    a path inside a pipx venv is the pipx install, one inside a directory with
+    this project's ``pyproject.toml`` and ``app`` package is a source checkout,
+    anything else is reported as is.
+    """
+    plist = agent_plist_path(home=home)
+    argv = _plist_program_arguments(plist)
+    if not argv:
+        return None
+    program = argv[0]
+    try:
+        resolved = Path(program).resolve(strict=False)
+    except OSError, RuntimeError:
+        resolved = Path(program)
+    parts = [part.lower() for part in resolved.parts]
+    if "pipx" in parts and "venvs" in parts:
+        return ServerOrigin("pipx", program, str(plist))
+    for parent in list(resolved.parents)[:4]:
+        if (parent / "pyproject.toml").is_file() and (parent / "app").is_dir():
+            return ServerOrigin("checkout", program, str(plist), str(parent))
+    return ServerOrigin("other", program, str(plist))
+
+
+def server_upgrade_hint(origin: ServerOrigin | None) -> str:
+    """The command to realign an outdated local server, given where it runs.
+
+    ``bunnify-server upgrade`` only helps when it runs from the install the
+    server should use: from a source checkout it keeps the server on that
+    checkout, so name the checkout and the pipx alternative instead.
+    """
+    if origin is not None and origin.kind == "checkout":
+        return (
+            f"The server runs from a source checkout ({origin.root}), which "
+            "`bunnify-server upgrade` keeps in place: update that checkout, or "
+            "run the pipx install's `bunnify-server upgrade` "
+            "(for example ~/.local/bin/bunnify-server upgrade) to move the "
+            "server to it."
+        )
+    return "Run: bunnify-server upgrade"
 
 
 def server_program() -> Path | None:

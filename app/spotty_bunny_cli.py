@@ -15,7 +15,7 @@ from app.config import data_dir
 from app.process_marker import BUILD_MARKER_FLAG
 from app.spotty_bunny_launch import clear_spotty_bunny_pid, write_spotty_bunny_pid
 from app.spotty_bunny_tap_health import clear_spotty_bunny_health
-from app.version import build_version
+from app.version import build_version, get_build_info
 
 COMMAND_NAME = "spotty-bunny"
 
@@ -116,6 +116,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the installed Spotty Bunny command."""
     args = list(argv) if argv is not None else sys.argv[1:]
+    if args and args[0] == "diagnostics":
+        return diagnostics_command()
     if args:
         if sys.platform == "win32":
             from app.spotty_bunny_agent_win32 import (
@@ -158,6 +160,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         atexit.register(lambda: clear_spotty_bunny_pid(only_pid=pid))
         atexit.register(clear_spotty_bunny_health)
     return run_spotty_bunny()
+
+
+def diagnostics_command() -> int:
+    """Print the About panel's facts as plain text, for a bug report or an agent."""
+    from app.spotty_bunny_about_info import diagnostics_text, load_about_runtime_info
+
+    package_version, commit = get_build_info()
+    sys.stdout.write(
+        diagnostics_text(
+            load_about_runtime_info(), package_version=package_version, commit=commit
+        )
+    )
+    return 0
 
 
 def run_spotty_bunny() -> int:
