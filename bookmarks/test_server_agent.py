@@ -1239,7 +1239,10 @@ class ServerOriginTests(SimpleTestCase):
             checkout = server_upgrade_hint(ServerOrigin("checkout", "/s/b", "/q", "/s"))
         self.assertIn("source checkout (/s)", checkout)
         # The configured pipx bin directory, shell-quoted.
-        self.assertIn("'/opt/my bin/bunnify-server' upgrade", checkout)
+        import shlex
+
+        expected = shlex.quote(str(Path("/opt/my bin") / "bunnify-server"))
+        self.assertIn(f"{expected} upgrade", checkout)
         self.assertNotIn("BUNNIFY_SERVER_PROGRAM", checkout)
         pinned = server_upgrade_hint(
             ServerOrigin("checkout", "/s/b", "/q", "/s", pinned=True)
