@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.1](https://github.com/the-hcma/bunnify/compare/bunnify-v1.6.0...bunnify-v1.6.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **release:** force 1.6.1 so the hardened PyPI verify step is exercised ([#664](https://github.com/the-hcma/bunnify/issues/664)) ([20106b5](https://github.com/the-hcma/bunnify/commit/20106b5252fff10183fee33dfb35605be8ecad75))
+
 ## [1.6.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.5.0...bunnify-v1.6.0) (2026-12-06)
 
 
