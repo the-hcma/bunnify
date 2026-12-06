@@ -60,16 +60,18 @@ install_release() {
   local -r version="$1"
   local -r venv_dir="$2"
   local -r log_file="${temp_root}/install.log"
-  local attempt
+  local attempt status
 
   for ((attempt = 1; attempt <= install_attempts; attempt++)); do
-    if timeout 180 uv pip install \
+    status=0
+    timeout 180 uv pip install \
       --python "${venv_dir}/bin/python" \
       --refresh-package "$package" \
-      "${package}==${version}" 2>&1 | tee "$log_file"; then
-      return 0
-    fi
-    is_transient_install_failure "$log_file" || return 1
+      "${package}==${version}" >"$log_file" 2>&1 || status=$?
+    cat "$log_file"
+    ((status == 0)) && return 0
+    # 124 is `timeout` killing a stalled install, which prints nothing itself.
+    ((status == 124)) || is_transient_install_failure "$log_file" || return 1
     if ((attempt < install_attempts)); then
       printf 'verify-pypi-release: install attempt %d of %d failed; retrying in %ds\n' \
         "$attempt" "$install_attempts" "$install_retry_delay_s" >&2
