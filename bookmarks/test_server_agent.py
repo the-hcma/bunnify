@@ -1570,6 +1570,19 @@ class StatusBuildTests(SimpleTestCase):
         self.assertIn("unknown", warning)
         self.assertNotIn("older", warning)
 
+    def test_an_unknown_revision_on_either_side_is_not_a_mismatch(self) -> None:
+        for server_commit, local in (
+            ("unknown", ("1.4.0", "newnewnewnew")),
+            ("otherotherot", ("1.4.0", "unknown")),
+        ):
+            with self.subTest(server=server_commit, local=local):
+                _code, output = self._status(
+                    healthy=True,
+                    server=HealthStatus(ok=True, version="1.4.0", commit=server_commit),
+                    local=local,
+                )
+                self.assertNotIn("warning:", output)
+
     def test_a_matching_server_has_no_warning(self) -> None:
         _code, output = self._status(
             healthy=True,

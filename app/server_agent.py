@@ -576,15 +576,18 @@ def _print_server_build(
 
 def _same_version_other_commit(health: HealthStatus) -> bool:
     """Same package version, different commit: a real mismatch with no ordering."""
-    from app.version import get_build_info
+    from app.coherence import get_build_info
 
     local_version, local_commit = get_build_info()
-    return bool(
-        health.version == local_version
-        and health.commit
-        and local_commit
-        and health.commit != local_commit
+    # "unknown" is the build's own sentinel for a missing revision; a known one
+    # on a single side proves nothing, so both must be real commits.
+    known = (
+        bool(health.commit)
+        and health.commit != "unknown"
+        and bool(local_commit)
+        and local_commit != "unknown"
     )
+    return health.version == local_version and known and health.commit != local_commit
 
 
 def uninstall_agent(
