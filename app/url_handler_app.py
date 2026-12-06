@@ -369,7 +369,8 @@ def release_default_browser(
     if requested and still_ours() and say is not None:
         say(
             "macOS asks you to confirm switching the default web browser to "
-            f"Safari; waiting up to {settle_s:.0f} seconds for your answer"
+            "Safari, once for http and once for https (up to two dialogs); "
+            f"waiting up to {settle_s:.0f} seconds for your answers"
         )
     # A failed call shows no prompt, so there is nothing to wait for. The
     # wait is measured on the clock, not by counting sleeps, so slow reads of
@@ -380,14 +381,26 @@ def release_default_browser(
         if remaining <= 0:
             break
         pause(min(0.5, remaining))
-    if still_ours():
+    final = reads()
+    if BUNDLE_ID in final:
         cause = (
             "macOS did not switch it to Safari"
             if requested
             else "the request to switch it to Safari failed"
         )
+        # One dialog answered and the other not leaves a single scheme ours.
+        left = [
+            scheme
+            for scheme, value in zip(_DEFAULT_SCHEMES, final, strict=True)
+            if value == BUNDLE_ID
+        ]
+        which = (
+            f"for {' and '.join(left)}"
+            if len(left) < len(_DEFAULT_SCHEMES)
+            else "for http and https"
+        )
         return (
-            f"Bunnify Links is still the default web browser ({cause}). "
+            f"Bunnify Links is still the default web browser {which} ({cause}). "
             f"{MANUAL_DEFAULT_HINT}."
         )
     others = other_browsers()

@@ -608,7 +608,49 @@ class ReleaseDefaultBrowserTests(SimpleTestCase):
         )
         self.assertEqual(len(said), 1)
         self.assertIn("confirm", said[0])
+        # macOS asks once per scheme, so the person is told to expect two.
+        self.assertIn("once for http and once for https", said[0])
+        self.assertIn("up to two dialogs", said[0])
         self.assertIn("60 seconds", said[0])
+
+    def test_one_answered_dialog_names_the_scheme_still_ours(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID, http=BUNDLE_ID)
+
+        def switch_only_http() -> bool:
+            defaults.switches += 1
+            defaults.schemes["http"] = "com.apple.Safari"  # https left unanswered
+            return True
+
+        clock = _Clock()
+        message = (
+            release_default_browser(
+                default_id=defaults.read,
+                set_default=switch_only_http,
+                safari_present=lambda: True,
+                clock=clock.now,
+                sleep=clock.sleep,
+            )
+            or ""
+        )
+        self.assertIn("still the default web browser for https", message)
+        self.assertNotIn("http and https", message)
+        self.assertIn("System Settings", message)
+
+    def test_no_answer_to_either_dialog_names_both_schemes(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID, http=BUNDLE_ID)
+        defaults.accepts = False
+        clock = _Clock()
+        message = (
+            release_default_browser(
+                default_id=defaults.read,
+                set_default=defaults.switch,
+                safari_present=lambda: True,
+                clock=clock.now,
+                sleep=clock.sleep,
+            )
+            or ""
+        )
+        self.assertIn("still the default web browser for http and https", message)
 
     def test_it_stays_silent_when_the_switch_lands_at_once(self) -> None:
         defaults = _Defaults(https=BUNDLE_ID)
