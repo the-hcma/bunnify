@@ -199,27 +199,36 @@ def _profile_checks(
         rules = load_url_rules(environ=environ)
         default = load_default_browser(environ=environ)
     except (BrowserLaunchError, ValueError, OSError) as exc:
-        # links_fallback already fails on an unreadable config.
-        return [
-            Check(
-                "links_profiles",
-                "profiles named in url_rules and default_browser exist",
-                "skip",
-                f"cannot read the config: {exc}",
-            )
-        ]
+        # links_fallback already fails on an unreadable config. The checks that
+        # do not need it still run: a difference in location overrides is a
+        # likely reason the app's config cannot be read.
+        rules, default, unreadable = [], None, str(exc)
+    else:
+        unreadable = ""
     # The app's own cache lives in the data directory its environment names.
     cache_path = data_dir(environ=environ) / PROFILE_CACHE_NAME
     known = (
         facts() if facts is not None else gather_facts(cache_path=cache_path, home=home)
     )
-    return profile_checks(
+    checks = profile_checks(
         uses=profile_uses(rules, default),
         facts=known,
         baked_env=env,
         current_env=current_env,
         env_names=ROUTE_ENV_VARS,
     )
+    if unreadable:
+        # Nothing was learned about which profiles are needed, so those two
+        # checks say so instead of passing on an empty list.
+        for index, check in enumerate(checks):
+            if check.id in ("links_profiles", "links_profile_cache"):
+                checks[index] = Check(
+                    check.id,
+                    check.label,
+                    "skip",
+                    f"cannot read the config: {unreadable}",
+                )
+    return checks
 
 
 def _not_installed_detail(profile_count: int | None) -> str:

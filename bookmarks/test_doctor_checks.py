@@ -446,6 +446,38 @@ class FallbackCheckTests(SimpleTestCase):
         self.assertEqual(default.call_args.kwargs["environ"]["BUNNIFY_HOST"], "box")
 
 
+class UnreadableConfigProfileChecksTests(SimpleTestCase):
+    def test_the_checks_that_need_no_config_still_run(self) -> None:
+        from app.browser_launch import BrowserLaunchError
+        from app.doctor_checks import _profile_checks
+
+        with patch(
+            "app.url_router.load_url_rules", side_effect=BrowserLaunchError("bad toml")
+        ):
+            checks = _profile_checks(
+                {"XDG_CONFIG_HOME": "/app"},
+                home=None,
+                facts=lambda: {},
+                current_env={"XDG_CONFIG_HOME": "/shell"},
+            )
+        by_id = _by_id(checks)
+        self.assertEqual(
+            list(by_id),
+            [
+                "links_profiles",
+                "links_profile_cache",
+                "links_env",
+                "links_profile_access",
+            ],
+        )
+        self.assertEqual(by_id["links_profiles"].state, "skip")
+        self.assertIn("bad toml", by_id["links_profiles"].detail)
+        self.assertEqual(by_id["links_profile_cache"].state, "skip")
+        # The environment difference is the likely cause: it must still show.
+        self.assertEqual(by_id["links_env"].state, "warn")
+        self.assertIn("XDG_CONFIG_HOME", by_id["links_env"].detail)
+
+
 class BrowserProfileCountTests(SimpleTestCase):
     def _count(self, found, errors=(), raises=None):  # noqa: ANN001
         def fake(*, home=None, on_error=None):  # noqa: ANN001

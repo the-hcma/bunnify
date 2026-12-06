@@ -144,6 +144,22 @@ class CacheCheckTests(SimpleTestCase):
         self.assertEqual(check.state, "warn")
         self.assertIn("since the last terminal run", check.detail)
 
+    def test_a_name_that_now_belongs_to_another_folder_fails(self) -> None:
+        # The app resolves "Work" through its list to Default, which is now Home.
+        facts = {
+            "edge": _read(
+                "edge",
+                {"Default": "Home", "Profile 1": "Work"},
+                {"Default": "Work"},
+            )
+        }
+        check = cache_check(self.USES, facts)
+        self.assertEqual(check.state, "FAIL")
+        self.assertIn(
+            'resolves "Work" to Default, but it is now Profile 1', check.detail
+        )
+        self.assertIn("wrong profile", check.detail)
+
     def test_an_identical_cache_is_current(self) -> None:
         live = {"Default": "Work"}
         check = cache_check(self.USES, {"edge": _read("edge", live, dict(live))})

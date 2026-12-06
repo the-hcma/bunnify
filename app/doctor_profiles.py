@@ -215,20 +215,16 @@ def cache_check(uses: Sequence[ProfileUse], facts: Mapping[str, BrowserFacts]) -
                 "list itself, so every link pinned to a profile fails"
             )
             continue
-        remembered = set(browser.cache.values())
         if browser.live is None:
             # Which names exist is for profiles_check; without the live list
             # there is nothing to compare the remembered one with.
             unverified.append(_label(app))
             continue
-        live = set(browser.live.values())
-        absent = sorted(n for n in names if n in live and n not in remembered)
-        if absent:
-            failures.append(
-                f"{_label(app)}: the app does not know {_quoted(absent)}, which "
-                "exists now"
-            )
-        elif dict(browser.cache) != dict(browser.live):
+        problems = _cache_problems(app, names, browser.live, browser.cache)
+        failures.extend(problems)
+        if problems:
+            continue
+        if dict(browser.cache) != dict(browser.live):
             stale.append(_label(app))
     if failures:
         return Check(
@@ -256,6 +252,38 @@ def cache_check(uses: Sequence[ProfileUse], facts: Mapping[str, BrowserFacts]) -
             "list from here",
         )
     return Check("links_profile_cache", label, "ok", "matches the live list")
+
+
+def _cache_problems(
+    app: str,
+    names: set[str],
+    live: Mapping[str, str],
+    cache: Mapping[str, str],
+) -> list[str]:
+    """Names the app would resolve differently from (or not at all in) the live list.
+
+    A name that exists live must lead to the same folder in the remembered list:
+    one that is missing there is unknown to the app, and one that points at
+    another folder would open the link in the wrong profile. Names that exist
+    nowhere live are for :func:`profiles_check`.
+    """
+    problems: list[str] = []
+    for name in sorted(names):
+        live_dirs = sorted(d for d, n in live.items() if n == name)
+        if not live_dirs:
+            continue
+        cached_dirs = sorted(d for d, n in cache.items() if n == name)
+        if not cached_dirs:
+            problems.append(
+                f'{_label(app)}: the app does not know "{name}", which exists now'
+            )
+        elif cached_dirs != live_dirs:
+            problems.append(
+                f'{_label(app)}: the app resolves "{name}" to '
+                f"{', '.join(cached_dirs)}, but it is now {', '.join(live_dirs)}, so "
+                "links open in the wrong profile"
+            )
+    return problems
 
 
 def env_check(
