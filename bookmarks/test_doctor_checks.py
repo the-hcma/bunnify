@@ -249,10 +249,33 @@ class FallbackCheckTests(SimpleTestCase):
         ):
             return _fallback_check(env)
 
-    def _rule(self, match: str):
+    def _rule(self, match: str, app: str | None = "edge"):
         from app.url_router import UrlRule
 
-        return UrlRule(match=match, spec=BrowserSpec(app="edge"))
+        return UrlRule(match=match, spec=BrowserSpec(app=app, profile="Work"))
+
+    def test_a_pinned_catch_all_is_not_blocked_by_an_invalid_default(self) -> None:
+        from app.browser_launch import BrowserLaunchError
+
+        with (
+            patch("app.url_router.load_url_rules", return_value=[self._rule("*")]),
+            patch(
+                "app.browser_default.load_default_browser",
+                side_effect=BrowserLaunchError("bad default"),
+            ),
+        ):
+            check = _fallback_check(None)
+        self.assertEqual(check.state, "ok")
+
+    def test_a_profile_only_catch_all_still_needs_a_default(self) -> None:
+        check = self._fallback(default=None, rules=[self._rule("*", app=None)])
+        self.assertEqual(check.state, "FAIL")
+
+    def test_a_profile_only_rule_before_the_catch_all_still_needs_a_default(
+        self,
+    ) -> None:
+        rules = [self._rule("*/", app=None), self._rule("*")]
+        self.assertEqual(self._fallback(default=None, rules=rules).state, "FAIL")
 
     def test_a_set_default_browser_is_ok(self) -> None:
         check = self._fallback(default=BrowserSpec(app="chrome", profile="Work"))
@@ -269,6 +292,10 @@ class FallbackCheckTests(SimpleTestCase):
         check = self._fallback(default=None, rules=[self._rule("*")])
         self.assertEqual(check.state, "ok")
         self.assertIn("routes every link", check.detail)
+
+    def test_rules_after_the_catch_all_are_never_reached(self) -> None:
+        rules = [self._rule("*"), self._rule("x/*", app=None)]
+        self.assertEqual(self._fallback(default=None, rules=rules).state, "ok")
 
     def test_a_default_naming_only_a_profile_fails(self) -> None:
         check = self._fallback(default=BrowserSpec(app=None, profile="Work"))

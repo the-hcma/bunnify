@@ -21,6 +21,7 @@ from app.theme import Theme
 
 if TYPE_CHECKING:
     from app.url_handler_app import HandlerStatus
+    from app.url_router import UrlRule
 
 CheckState = Literal["ok", "warn", "FAIL", "skip", "n/a"]
 
@@ -289,7 +290,10 @@ def _fallback_check(env: Mapping[str, str] | None) -> Check:
     Probing two candidate links cannot prove a rule is a catch-all (a rule for
     ``*/`` matches both and still misses ``https://host/docs``), so the
     fallback is validated directly. It is only waived by a rule that is
-    exactly ``match = "*"``, which routes every link.
+    a ``match = "*"`` rule that every link reaches with a browser named: that
+    rule and every rule before it must name a browser, or the link borrows the
+    default. The exemption is checked before the default is loaded, so an
+    unused, invalid ``default_browser`` does not fail a fully pinned setup.
     """
     from app.browser_default import load_default_browser
     from app.browser_launch import BrowserLaunchError
@@ -300,19 +304,19 @@ def _fallback_check(env: Mapping[str, str] | None) -> Check:
     environ = _app_environ(env)
     try:
         rules = load_url_rules(environ=environ)
+        if _browser_pinned_catch_all(rules):
+            return Check(
+                "links_fallback",
+                label,
+                "ok",
+                "not needed: url_rules routes every link to a named browser",
+            )
         default = load_default_browser(environ=environ)
     except (BrowserLaunchError, ValueError, OSError) as exc:
         return Check("links_fallback", label, "FAIL", f"cannot read it: {exc}", fix)
     if default is not None and default.app is not None:
         profile = f" ({default.profile})" if default.profile else ""
         return Check("links_fallback", label, "ok", f"{default.app}{profile}")
-    if any(rule.match == "*" for rule in rules):
-        return Check(
-            "links_fallback",
-            label,
-            "ok",
-            'not needed: a url_rules entry with match = "*" routes every link',
-        )
     reason = (
         "default_browser names a profile but no browser"
         if default is not None
@@ -325,6 +329,21 @@ def _fallback_check(env: Mapping[str, str] | None) -> Check:
         f"{reason}, so a link no url_rules entry matches opens nothing",
         fix,
     )
+
+
+def _browser_pinned_catch_all(rules: Sequence[UrlRule]) -> bool:
+    """Whether a ``match = "*"`` rule is reached through browser-naming rules only.
+
+    A rule that names only a profile borrows its browser from
+    ``default_browser``, so one at or before the catch-all keeps the default
+    needed. Rules after the first catch-all are never reached.
+    """
+    for rule in rules:
+        if rule.spec.app is None:
+            return False
+        if rule.match == "*":
+            return True
+    return False
 
 
 def _unmatched_probe_url(env: Mapping[str, str] | None) -> str:
