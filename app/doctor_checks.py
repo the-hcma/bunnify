@@ -13,17 +13,16 @@ import os
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
+from app.doctor_model import Check
 from app.theme import Theme
 
 if TYPE_CHECKING:
+    from app.doctor_profiles import BrowserFacts
     from app.url_handler_app import HandlerStatus
     from app.url_router import UrlRule
-
-CheckState = Literal["ok", "warn", "FAIL", "skip", "n/a"]
 
 LINKS_INSTALL_FIX = "bunnify spotty-bunny links install"
 LINKS_LOG_NAME = "bunnify-links.log"
@@ -37,17 +36,6 @@ CODESIGN = "/usr/bin/codesign"
 ENV_TOOL = "/usr/bin/env"
 
 RunFn = Callable[[Sequence[str]], tuple[int, str]]
-
-
-@dataclass(frozen=True)
-class Check:
-    """One diagnosed fact: what was checked, how it came out, and the fix."""
-
-    id: str
-    label: str
-    state: CheckState
-    detail: str = ""
-    fix: str | None = None
 
 
 def overall_ok(checks: Sequence[Check]) -> bool:
@@ -88,6 +76,8 @@ def links_checks(
     status: HandlerStatus | None = None,
     http_default_id: Callable[[], str | None] | None = None,
     profile_count: Callable[[], int | None] | None = None,
+    profile_facts: Callable[[], Mapping[str, BrowserFacts]] | None = None,
+    current_env: Mapping[str, str] | None = None,
 ) -> list[Check]:
     """Diagnose the Bunnify Links app: installed, runnable, signed, in use, routing.
 
@@ -95,7 +85,8 @@ def links_checks(
     other check is about a link click that would silently go nowhere. *status*
     is a ready :class:`~app.url_handler_app.HandlerStatus` (a test seam), and
     *profile_count* returns how many browser profiles there are (``None`` when
-    that cannot be told).
+    that cannot be told), *profile_facts* what is known about each installed
+    browser's profiles, and *current_env* this shell's environment.
     """
     from app.url_handler_app import HANDLER_VERSION, handler_status
     from app.url_handler_app import probe_run as default_run
@@ -175,9 +166,60 @@ def links_checks(
         )
         checks.append(_route_check(handler.bunnify, runner, handler.route_env))
     checks.append(_fallback_check(handler.route_env))
+    checks.extend(
+        _profile_checks(
+            handler.route_env,
+            home=home,
+            facts=profile_facts,
+            current_env=current_env,
+        )
+    )
     checks.append(_default_browser_check(handler.is_default, http_default_id))
     checks.append(_log_check(log_path or _links_log_path(home)))
     return checks
+
+
+def _profile_checks(
+    env: Mapping[str, str] | None,
+    *,
+    home: Path | None,
+    facts: Callable[[], Mapping[str, BrowserFacts]] | None,
+    current_env: Mapping[str, str] | None,
+) -> list[Check]:
+    """The profile, cache, environment and access checks (see ``doctor_profiles``)."""
+    from app.browser_default import load_default_browser
+    from app.browser_launch import PROFILE_CACHE_NAME, BrowserLaunchError
+    from app.config import data_dir
+    from app.doctor_profiles import gather_facts, profile_checks, profile_uses
+    from app.url_handler_app import ROUTE_ENV_VARS
+    from app.url_router import load_url_rules
+
+    environ = _app_environ(env)
+    try:
+        rules = load_url_rules(environ=environ)
+        default = load_default_browser(environ=environ)
+    except (BrowserLaunchError, ValueError, OSError) as exc:
+        # links_fallback already fails on an unreadable config.
+        return [
+            Check(
+                "links_profiles",
+                "profiles named in url_rules and default_browser exist",
+                "skip",
+                f"cannot read the config: {exc}",
+            )
+        ]
+    # The app's own cache lives in the data directory its environment names.
+    cache_path = data_dir(environ=environ) / PROFILE_CACHE_NAME
+    known = (
+        facts() if facts is not None else gather_facts(cache_path=cache_path, home=home)
+    )
+    return profile_checks(
+        uses=profile_uses(rules, default),
+        facts=known,
+        baked_env=env,
+        current_env=current_env,
+        env_names=ROUTE_ENV_VARS,
+    )
 
 
 def _not_installed_detail(profile_count: int | None) -> str:

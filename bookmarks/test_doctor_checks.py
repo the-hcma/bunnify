@@ -71,6 +71,7 @@ class LinksChecksTests(SimpleTestCase):
         rules: list | None = None,
         has_default: bool = True,
         profile_count=lambda: None,  # noqa: ANN001 - never read the real browsers
+        profile_facts=lambda: {},  # noqa: ANN001
     ):
         with TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "bunnify-links.log"
@@ -89,6 +90,8 @@ class LinksChecksTests(SimpleTestCase):
                     log_path=log_path,
                     http_default_id=lambda: http_default,
                     profile_count=profile_count,
+                    profile_facts=profile_facts,
+                    current_env={},  # never this shell's real overrides
                 )
 
     def test_not_installed_is_not_applicable_and_not_a_failure(self) -> None:
@@ -101,7 +104,7 @@ class LinksChecksTests(SimpleTestCase):
         self.assertTrue(overall_ok(checks))
 
     def test_a_healthy_install_passes_every_check(self) -> None:
-        checks = self._checks(_status())
+        checks = self._checks(_status(route_env={}))
         self.assertEqual({c.state for c in checks}, {"ok"})
         self.assertEqual(
             [c.id for c in checks],
@@ -112,6 +115,10 @@ class LinksChecksTests(SimpleTestCase):
                 "links_bunnify",
                 "links_route",
                 "links_fallback",
+                "links_profiles",
+                "links_profile_cache",
+                "links_env",
+                "links_profile_access",
                 "links_default_browser",
                 "links_log",
             ],
