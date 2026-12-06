@@ -124,9 +124,12 @@ def _mac_launch_services_plist(home: Path) -> Path:
 
 
 def detect_default_browser_id(
-    *, platform: str | None = None, home: Path | None = None
+    *,
+    platform: str | None = None,
+    home: Path | None = None,
+    scheme: str = "https",
 ) -> str | None:
-    """Return the raw default-browser identifier for ``https`` links, if known."""
+    """Return the raw default-browser identifier for *scheme* links, if known."""
     platform = platform or sys.platform
     if platform == "darwin":
         path = _mac_launch_services_plist(home or Path.home())
@@ -141,7 +144,7 @@ def detect_default_browser_id(
         for handler in handlers:
             if not isinstance(handler, dict):
                 continue
-            if str(handler.get("LSHandlerURLScheme", "")).lower() != "https":
+            if str(handler.get("LSHandlerURLScheme", "")).lower() != scheme:
                 continue
             role = handler.get("LSHandlerRoleAll") or handler.get("LSHandlerRoleViewer")
             return role if isinstance(role, str) else None
@@ -152,7 +155,7 @@ def detect_default_browser_id(
 
             key_path = (
                 r"Software\Microsoft\Windows\Shell\Associations"
-                r"\UrlAssociations\https\UserChoice"
+                rf"\UrlAssociations\{scheme}\UserChoice"
             )
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
                 value, _kind = winreg.QueryValueEx(key, "ProgId")

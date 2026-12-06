@@ -10,6 +10,8 @@ from unittest.mock import call, patch
 
 from django.test import SimpleTestCase
 
+from app.client import HealthStatus
+
 
 class ServerAgentTests(SimpleTestCase):
     def test_format_agent_plist_matches_example_placeholders(self) -> None:
@@ -700,7 +702,12 @@ class ServerAgentTests(SimpleTestCase):
                 encoding="utf-8",
             )
             stdout = StringIO()
-            with patch("app.server_agent.check_health", return_value=True):
+            with (
+                patch(
+                    "app.server_agent.fetch_health",
+                    return_value=HealthStatus(ok=True),
+                ),
+            ):
                 code = status_agent(
                     home=home,
                     launchctl=ctl,
@@ -1454,3 +1461,146 @@ class ServerOriginTests(SimpleTestCase):
                 self.assertIsNone(server_origin_for_url("http://127.0.0.1:8000"))
         with patch("app.server_agent.describe_server_origin", return_value=None):
             self.assertIsNone(server_origin_for_url("http://127.0.0.1:8000"))
+
+
+class StatusBuildTests(SimpleTestCase):
+    """``status_agent`` reports the running server's build, not the CLI's."""
+
+    def _status(
+        self,
+        *,
+        healthy: bool,
+        server: HealthStatus | None,
+        local: tuple[str, str] = ("1.4.0", "newnewnewnew"),
+        checkout: bool = False,
+        owns_listener: bool = True,
+    ) -> tuple[int, str]:
+        from app.server_agent import AGENT_LABEL, format_agent_plist, status_agent
+
+        ctl = _FakeLaunchctl()
+        ctl.loaded = True
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            if checkout:
+                root = home / "src" / "bunnify"
+                (root / "app").mkdir(parents=True)
+                (root / "scripts").mkdir()
+                (root / "pyproject.toml").write_text(
+                    '[project]\nname = "bunnify"\n', encoding="utf-8"
+                )
+                program = root / "scripts" / "bunnify-server"
+            else:
+                program = home / "elsewhere" / "bunnify-server"
+                program.parent.mkdir()
+            _write_executable(program)
+            plist = home / "Library" / "LaunchAgents" / f"{AGENT_LABEL}.plist"
+            plist.parent.mkdir(parents=True)
+            plist.write_text(
+                format_agent_plist(
+                    home=home,
+                    program_arguments=[str(program), "--port", "8123"],
+                ),
+                encoding="utf-8",
+            )
+            stdout = StringIO()
+            with (
+                patch(
+                    "app.server_agent._port_served_by_pid_dir",
+                    return_value=owns_listener,
+                ),
+                patch(
+                    "app.server_agent.fetch_health",
+                    return_value=server if healthy else HealthStatus(ok=False),
+                ),
+                patch(
+                    "app.server_agent.build_version",
+                    return_value=f"{local[0]} ({local[1]})",
+                ),
+                patch("app.coherence.get_build_info", return_value=local),
+                patch("app.coherence.get_commit_timestamp", return_value=""),
+            ):
+                code = status_agent(
+                    home=home,
+                    launchctl=ctl,
+                    platform="darwin",
+                    print_fn=lambda line: stdout.write(line + "\n"),
+                )
+            return code, stdout.getvalue().replace(str(program), "<program>")
+
+    def test_an_older_running_server_is_a_warning_with_the_fix(self) -> None:
+        code, output = self._status(
+            healthy=True,
+            server=HealthStatus(ok=True, version="1.3.0", commit="oldoldoldold"),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("version: 1.3.0 (oldoldoldold)", output)
+        self.assertIn("cli: 1.4.0 (newnewnewnew)", output)
+        self.assertIn("runs_from: <program>", output)
+        self.assertIn(
+            "warning: the running server (1.3.0 (oldoldoldold)) is older", output
+        )
+        self.assertIn("Run: bunnify-server upgrade", output)
+
+    def test_a_checkout_hint_needs_the_agent_to_own_the_listener(self) -> None:
+        older = HealthStatus(ok=True, version="1.3.0", commit="oldoldoldold")
+        _code, owned = self._status(healthy=True, server=older, checkout=True)
+        self.assertIn("source checkout", owned.split("warning:")[1])
+        # A manually started server answers on the agent's port: the plist's
+        # checkout is still where the agent runs from, but not what to update.
+        _code, other = self._status(
+            healthy=True, server=older, checkout=True, owns_listener=False
+        )
+        self.assertIn("runs_from: source checkout", other)
+        self.assertIn("Run: bunnify-server upgrade", other)
+        self.assertNotIn("source checkout", other.split("warning:")[1])
+
+    def test_one_probe_decides_health_and_the_version_line(self) -> None:
+        # A server that is not healthy never reads "healthy: yes" next to
+        # "version: unknown", and the exit code agrees with the first line.
+        code, output = self._status(healthy=False, server=HealthStatus(ok=False))
+        self.assertIn("healthy: no", output)
+        self.assertIn("version: unknown", output)
+        self.assertEqual(code, 1)
+
+    def test_the_same_version_with_another_commit_is_a_mismatch_not_older(self) -> None:
+        other = HealthStatus(ok=True, version="1.4.0", commit="otherotherot")
+        _code, output = self._status(healthy=True, server=other)
+        warning = output.split("warning:")[1]
+        self.assertIn("different build", warning)
+        self.assertIn("unknown", warning)
+        self.assertNotIn("older", warning)
+
+    def test_an_unknown_revision_on_either_side_is_not_a_mismatch(self) -> None:
+        for server_commit, local in (
+            ("unknown", ("1.4.0", "newnewnewnew")),
+            ("otherotherot", ("1.4.0", "unknown")),
+        ):
+            with self.subTest(server=server_commit, local=local):
+                _code, output = self._status(
+                    healthy=True,
+                    server=HealthStatus(ok=True, version="1.4.0", commit=server_commit),
+                    local=local,
+                )
+                self.assertNotIn("warning:", output)
+
+    def test_a_matching_server_has_no_warning(self) -> None:
+        _code, output = self._status(
+            healthy=True,
+            server=HealthStatus(ok=True, version="1.4.0", commit="newnewnewnew"),
+        )
+        self.assertIn("version: 1.4.0 (newnewnewnew)", output)
+        self.assertNotIn("warning:", output)
+
+    def test_a_newer_running_server_is_noted(self) -> None:
+        _code, output = self._status(
+            healthy=True,
+            server=HealthStatus(ok=True, version="1.5.0", commit="srvsrvsrvsrv"),
+        )
+        self.assertIn("is newer than this CLI", output)
+
+    def test_an_unreachable_server_says_unknown_not_the_cli_build(self) -> None:
+        code, output = self._status(healthy=False, server=None)
+        self.assertEqual(code, 1)
+        self.assertIn("version: unknown (the server is not reachable)", output)
+        self.assertIn("cli: 1.4.0 (newnewnewnew)", output)
+        self.assertNotIn("warning:", output)

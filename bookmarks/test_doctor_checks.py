@@ -1,0 +1,451 @@
+"""Tests for the doctor check model and the Bunnify Links checks."""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from django.test import SimpleTestCase
+
+from app.browsers import BrowserSpec
+from app.doctor_checks import (
+    LINKS_INSTALL_FIX,
+    LINKS_ROUTE_PROBE_URL,
+    Check,
+    _fallback_check,
+    _log_check,
+    _unmatched_probe_url,
+    links_checks,
+    overall_ok,
+    render_checks,
+    run_links_checks,
+)
+from app.theme import Theme
+from app.url_handler_app import BUNDLE_ID, HandlerStatus
+
+
+def _status(**overrides: object) -> HandlerStatus:
+    values: dict[str, object] = {
+        "path": Path("/Applications/Bunnify Links.app"),
+        "installed": True,
+        "current": True,
+        "is_default": True,
+        "bunnify": "/home/me/.local/bin/bunnify",
+        "problem": None,
+    }
+    values.update(overrides)
+    return HandlerStatus(**values)  # type: ignore[arg-type]
+
+
+def _run_ok(argv):  # noqa: ANN001
+    if "route" in argv:
+        return 0, "browser: edge (Work)"
+    return 0, ""
+
+
+def _by_id(checks: list[Check]) -> dict[str, Check]:
+    return {check.id: check for check in checks}
+
+
+class LinksChecksTests(SimpleTestCase):
+    def _checks(
+        self,
+        status: HandlerStatus,
+        run=_run_ok,  # noqa: ANN001
+        log: str | None = None,
+        http_default: str | None = BUNDLE_ID,
+        rules: list | None = None,
+        has_default: bool = True,
+    ):
+        with TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "bunnify-links.log"
+            if log is not None:
+                log_path.write_text(log, encoding="utf-8")
+            # Never read the developer's real url_rules.
+            default = BrowserSpec(app="edge") if has_default else None
+            with (
+                patch("app.url_router.load_url_rules", return_value=rules or []),
+                patch("app.browser_default.load_default_browser", return_value=default),
+                patch("app.browser_launch.find_installed_app", return_value="/A/x.app"),
+            ):
+                return links_checks(
+                    status=status,
+                    run=run,
+                    log_path=log_path,
+                    http_default_id=lambda: http_default,
+                )
+
+    def test_not_installed_is_not_applicable_and_not_a_failure(self) -> None:
+        with TemporaryDirectory() as tmp:
+            absent = Path(tmp) / "Bunnify Links.app"
+            checks = self._checks(_status(installed=False, path=absent))
+        self.assertEqual([c.id for c in checks], ["links_app"])
+        self.assertEqual(checks[0].state, "n/a")
+        self.assertEqual(checks[0].fix, LINKS_INSTALL_FIX)
+        self.assertTrue(overall_ok(checks))
+
+    def test_a_healthy_install_passes_every_check(self) -> None:
+        checks = self._checks(_status())
+        self.assertEqual({c.state for c in checks}, {"ok"})
+        self.assertEqual(
+            [c.id for c in checks],
+            [
+                "links_app",
+                "links_version",
+                "links_signature",
+                "links_bunnify",
+                "links_route",
+                "links_fallback",
+                "links_default_browser",
+                "links_log",
+            ],
+        )
+        self.assertTrue(overall_ok(checks))
+
+    def test_an_unusable_bunnify_fails_and_skips_the_route_check(self) -> None:
+        checks = _by_id(
+            self._checks(_status(problem="the bunnify it runs no longer exists: /x"))
+        )
+        self.assertEqual(checks["links_bunnify"].state, "FAIL")
+        self.assertIn("every clicked link would fail", checks["links_bunnify"].detail)
+        self.assertEqual(checks["links_bunnify"].fix, LINKS_INSTALL_FIX)
+        self.assertEqual(checks["links_route"].state, "skip")
+
+    def test_a_bad_signature_fails(self) -> None:
+        def run(argv):  # noqa: ANN001
+            if "--verify" in argv:
+                return 1, "a sealed resource is missing or invalid"
+            return _run_ok(argv)
+
+        check = _by_id(self._checks(_status(), run=run))["links_signature"]
+        self.assertEqual(check.state, "FAIL")
+        self.assertIn("sealed resource", check.detail)
+
+    def test_a_route_that_cannot_resolve_fails_with_the_reason(self) -> None:
+        def run(argv):  # noqa: ANN001
+            if "route" in argv:
+                return 1, "error: no default browser is set"
+            return _run_ok(argv)
+
+        check = _by_id(self._checks(_status(), run=run))["links_route"]
+        self.assertEqual(check.state, "FAIL")
+        self.assertIn("no default browser is set", check.detail)
+        self.assertIn("bunnify browsers default", check.fix or "")
+
+    def test_the_route_probe_runs_the_apps_own_bunnify(self) -> None:
+        seen: list[list[str]] = []
+
+        def run(argv):  # noqa: ANN001
+            seen.append(list(argv))
+            return _run_ok(argv)
+
+        self._checks(_status(), run=run)
+        self.assertIn(
+            [
+                "/home/me/.local/bin/bunnify",
+                "route",
+                "--dry-run",
+                "https://bunnify-doctor-probe.invalid/",
+            ],
+            seen,
+        )
+
+    def test_the_probe_sets_the_baked_env_and_unsets_the_rest(self) -> None:
+        seen: list[list[str]] = []
+
+        def run(argv):  # noqa: ANN001
+            seen.append(list(argv))
+            return _run_ok(argv)
+
+        self._checks(_status(route_env={"XDG_CONFIG_HOME": "/cfg"}), run=run)
+        probe = next(argv for argv in seen if "route" in argv)
+        self.assertEqual(probe[0], "/usr/bin/env")
+        self.assertEqual(
+            probe[probe.index("XDG_CONFIG_HOME=/cfg")], "XDG_CONFIG_HOME=/cfg"
+        )
+        for var in ("BUNNIFY_DATA_DIR", "BUNNIFY_HOST", "XDG_DATA_HOME"):
+            index = probe.index(var)
+            self.assertEqual(probe[index - 1], "-u")
+        self.assertNotIn(
+            "XDG_CONFIG_HOME", probe[: probe.index("XDG_CONFIG_HOME=/cfg")]
+        )
+        self.assertEqual(
+            probe[-4:],
+            [
+                "/home/me/.local/bin/bunnify",
+                "route",
+                "--dry-run",
+                "https://bunnify-doctor-probe.invalid/",
+            ],
+        )
+
+    def test_an_app_without_the_env_record_is_probed_in_this_shell(self) -> None:
+        check = _by_id(self._checks(_status(route_env=None)))["links_route"]
+        self.assertEqual(check.state, "ok")
+        self.assertIn("probed in this shell's environment", check.detail)
+
+    def test_not_the_default_browser_and_an_old_handler_are_warnings(self) -> None:
+        checks = self._checks(_status(is_default=False, current=False))
+        by_id = _by_id(checks)
+        self.assertEqual(by_id["links_default_browser"].state, "warn")
+        self.assertIn("Default web browser", by_id["links_default_browser"].fix or "")
+        self.assertEqual(by_id["links_version"].state, "warn")
+        self.assertTrue(overall_ok(checks))
+
+    def test_any_recent_log_record_is_a_failure_warning(self) -> None:
+        # The app writes the log only from its error handler, and a failure
+        # message need not contain the word "error".
+        checks = self._checks(
+            _status(), log="/bin/sh: /gone/bunnify: No such file or directory\n"
+        )
+        check = _by_id(checks)["links_log"]
+        self.assertEqual(check.state, "warn")
+        self.assertIn("No such file or directory", check.detail)
+
+    def test_an_empty_or_missing_log_is_fine(self) -> None:
+        self.assertEqual(
+            _by_id(self._checks(_status(), log=""))["links_log"].state, "ok"
+        )
+        missing = _by_id(self._checks(_status(), log=None))["links_log"]
+        self.assertEqual((missing.state, missing.detail), ("ok", "no log yet"))
+
+    def test_an_unreadable_log_is_a_warning_not_a_clean_bill(self) -> None:
+        with TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "bunnify-links.log"
+            log_path.write_text("x\n", encoding="utf-8")
+            with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+                check = _log_check(log_path)
+        self.assertEqual(check.state, "warn")
+        self.assertIn("denied", check.detail)
+
+    def test_an_old_log_is_history_not_a_warning(self) -> None:
+        with TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "bunnify-links.log"
+            log_path.write_text("some old failure\n", encoding="utf-8")
+            long_ago = time.time() - 30 * 24 * 60 * 60
+            os.utime(log_path, (long_ago, long_ago))
+            check = _log_check(log_path)
+        self.assertEqual(check.state, "ok")
+        self.assertIn("none in the last 7 days", check.detail)
+
+    def test_a_broken_bundle_is_a_failure_not_an_absence(self) -> None:
+        with TemporaryDirectory() as tmp:
+            app = Path(tmp) / "Bunnify Links.app"
+            app.mkdir()
+            checks = self._checks(_status(installed=False, path=app))
+        self.assertEqual([c.id for c in checks], ["links_app"])
+        self.assertEqual(checks[0].state, "FAIL")
+        self.assertIn("Info.plist cannot be read", checks[0].detail)
+        self.assertFalse(overall_ok(checks))
+
+    def test_http_must_go_to_bunnify_links_too(self) -> None:
+        check = _by_id(self._checks(_status(), http_default="com.apple.safari"))[
+            "links_default_browser"
+        ]
+        self.assertEqual(check.state, "warn")
+        self.assertIn("http goes to com.apple.safari", check.detail)
+        neither = _by_id(self._checks(_status(is_default=False), http_default=None))[
+            "links_default_browser"
+        ]
+        self.assertEqual(neither.state, "warn")
+
+
+class FallbackCheckTests(SimpleTestCase):
+    def _fallback(self, *, default, rules=None, env=None, installed="/A/x.app"):  # noqa: ANN001
+        with (
+            patch("app.url_router.load_url_rules", return_value=rules or []),
+            patch("app.browser_default.load_default_browser", return_value=default),
+            patch(
+                "app.browser_launch.find_installed_app",
+                return_value=installed,
+            ),
+        ):
+            return _fallback_check(env)
+
+    def _rule(self, match: str, app: str | None = "edge"):
+        from app.url_router import UrlRule
+
+        return UrlRule(match=match, spec=BrowserSpec(app=app, profile="Work"))
+
+    def test_a_pinned_catch_all_is_not_blocked_by_an_invalid_default(self) -> None:
+        from app.browser_launch import BrowserLaunchError
+
+        with (
+            patch("app.url_router.load_url_rules", return_value=[self._rule("*")]),
+            patch(
+                "app.browser_default.load_default_browser",
+                side_effect=BrowserLaunchError("bad default"),
+            ),
+        ):
+            check = _fallback_check(None)
+        self.assertEqual(check.state, "ok")
+
+    def test_a_profile_only_catch_all_still_needs_a_default(self) -> None:
+        check = self._fallback(default=None, rules=[self._rule("*", app=None)])
+        self.assertEqual(check.state, "FAIL")
+
+    def test_a_profile_only_rule_before_the_catch_all_still_needs_a_default(
+        self,
+    ) -> None:
+        rules = [self._rule("*/", app=None), self._rule("*")]
+        self.assertEqual(self._fallback(default=None, rules=rules).state, "FAIL")
+
+    def test_a_default_browser_that_is_not_installed_fails(self) -> None:
+        check = self._fallback(default=BrowserSpec(app="edge"), installed=None)
+        self.assertEqual(check.state, "FAIL")
+        self.assertIn("not installed", check.detail)
+
+    def test_a_double_star_catch_all_waives_the_fallback(self) -> None:
+        self.assertEqual(
+            self._fallback(default=None, rules=[self._rule("**")]).state, "ok"
+        )
+
+    def test_a_profile_only_rule_ahead_of_a_pinned_catch_all_fails(self) -> None:
+        rules = [self._rule("*.corp/*", app=None), self._rule("*")]
+        check = self._fallback(default=None, rules=rules)
+        self.assertEqual(check.state, "FAIL")
+
+    def test_a_set_default_browser_is_ok(self) -> None:
+        check = self._fallback(default=BrowserSpec(app="chrome", profile="Work"))
+        self.assertEqual((check.state, check.detail), ("ok", "chrome (Work)"))
+
+    def test_no_default_fails_even_when_a_rule_covers_part_of_the_links(self) -> None:
+        # "*/" matches the probe links but not https://host/docs.
+        check = self._fallback(default=None, rules=[self._rule("*/")])
+        self.assertEqual(check.state, "FAIL")
+        self.assertIn("default_browser is not set", check.detail)
+        self.assertEqual(check.fix, "bunnify browsers default")
+
+    def test_only_a_bare_star_rule_waives_the_fallback(self) -> None:
+        check = self._fallback(default=None, rules=[self._rule("*")])
+        self.assertEqual(check.state, "ok")
+        self.assertIn("routes every link", check.detail)
+
+    def test_rules_after_the_catch_all_are_never_reached(self) -> None:
+        rules = [self._rule("*"), self._rule("x/*", app=None)]
+        self.assertEqual(self._fallback(default=None, rules=rules).state, "ok")
+
+    def test_a_default_naming_only_a_profile_fails(self) -> None:
+        check = self._fallback(default=BrowserSpec(app=None, profile="Work"))
+        self.assertEqual(check.state, "FAIL")
+        self.assertIn("names a profile but no browser", check.detail)
+
+    def test_an_unreadable_config_fails_with_the_reason(self) -> None:
+        from app.browser_launch import BrowserLaunchError
+
+        with patch(
+            "app.url_router.load_url_rules", side_effect=BrowserLaunchError("bad toml")
+        ):
+            check = _fallback_check(None)
+        self.assertEqual(check.state, "FAIL")
+        self.assertIn("bad toml", check.detail)
+
+    def test_the_config_is_read_with_the_apps_recorded_environment(self) -> None:
+        with (
+            patch("app.url_router.load_url_rules", return_value=[]) as rules,
+            patch(
+                "app.browser_default.load_default_browser",
+                return_value=BrowserSpec(app="edge"),
+            ) as default,
+            patch("app.browser_launch.find_installed_app", return_value="/A/x.app"),
+        ):
+            _fallback_check({"BUNNIFY_HOST": "box"})
+        self.assertEqual(rules.call_args.kwargs["environ"]["BUNNIFY_HOST"], "box")
+        self.assertEqual(default.call_args.kwargs["environ"]["BUNNIFY_HOST"], "box")
+
+
+class UnmatchedProbeTests(SimpleTestCase):
+    def _url(self, rules, env=None):  # noqa: ANN001
+        with patch("app.url_router.load_url_rules", return_value=rules) as load:
+            return _unmatched_probe_url(env), load
+
+    def _rule(self, match: str):
+        from app.browsers import BrowserSpec
+        from app.url_router import UrlRule
+
+        return UrlRule(match=match, spec=BrowserSpec(app="edge"))
+
+    def test_with_no_rules_the_first_host_is_used(self) -> None:
+        url, _load = self._url([])
+        self.assertEqual(url, "https://bunnify-doctor-probe.invalid/")
+
+    def test_a_host_a_rule_matches_is_skipped(self) -> None:
+        url, _load = self._url([self._rule("bunnify-doctor-probe.invalid/*")])
+        self.assertEqual(url, "https://bunnify-doctor-probe.example.test/")
+
+    def test_a_catch_all_rule_leaves_no_unmatched_link(self) -> None:
+        url, _load = self._url([self._rule("*")])
+        self.assertEqual(url, LINKS_ROUTE_PROBE_URL)
+
+    def test_unreadable_rules_fall_back_to_the_default_probe(self) -> None:
+        from app.browser_launch import BrowserLaunchError
+
+        with patch(
+            "app.url_router.load_url_rules", side_effect=BrowserLaunchError("x")
+        ):
+            self.assertEqual(_unmatched_probe_url(None), LINKS_ROUTE_PROBE_URL)
+
+    def test_rules_are_read_with_the_apps_recorded_environment(self) -> None:
+        with patch.dict(
+            "os.environ", {"XDG_CONFIG_HOME": "/shell", "HOME_KEEP": "1"}, clear=False
+        ):
+            _url, load = self._url([], env={"BUNNIFY_HOST": "box"})
+        environ = load.call_args.kwargs["environ"]
+        self.assertEqual(environ["BUNNIFY_HOST"], "box")
+        self.assertNotIn("XDG_CONFIG_HOME", environ)
+        self.assertEqual(environ["HOME_KEEP"], "1")
+
+
+class RenderChecksTests(SimpleTestCase):
+    def _render(self, checks: list[Check]) -> list[str]:
+        lines: list[str] = []
+        render_checks(checks, print_fn=lines.append, theme=Theme(enabled=False))
+        return lines
+
+    def test_failures_name_themselves_and_print_their_fix(self) -> None:
+        lines = self._render(
+            [
+                Check("a", "first", "ok", "fine"),
+                Check("b", "second", "FAIL", "broken", "run the fix"),
+            ]
+        )
+        self.assertIn("[ok] a: first - fine", lines)
+        self.assertIn("[FAIL] b: second - broken", lines)
+        self.assertIn("      fix: run the fix", lines)
+        self.assertEqual(lines[-1], "Overall: FAIL (b)")
+
+    def test_warnings_keep_the_verdict_ok_but_are_listed(self) -> None:
+        lines = self._render([Check("w", "warned", "warn", "hmm", "do it")])
+        self.assertEqual(lines[-1], "Overall: ok (warnings: w)")
+
+    def test_a_fix_is_not_printed_for_ok_or_n_a(self) -> None:
+        lines = self._render([Check("n", "absent", "n/a", "none", "install it")])
+        self.assertFalse(any("fix:" in line for line in lines))
+        self.assertEqual(lines[-1], "Overall: ok")
+
+
+class RunLinksChecksTests(SimpleTestCase):
+    def test_off_macos_it_says_so_and_passes(self) -> None:
+        lines: list[str] = []
+        with patch("app.doctor_checks.sys.platform", "linux"):
+            code = run_links_checks(print_fn=lines.append, theme=Theme(enabled=False))
+        self.assertEqual(code, 0)
+        self.assertIn("only available on macOS", "\n".join(lines))
+
+    def test_a_failing_check_makes_the_exit_code_one(self) -> None:
+        for state, expected in (("FAIL", 1), ("warn", 0)):
+            with (
+                self.subTest(state=state),
+                patch("app.doctor_checks.sys.platform", "darwin"),
+                patch(
+                    "app.doctor_checks.links_checks",
+                    return_value=[Check("x", "thing", state, "d")],  # type: ignore[list-item]
+                ),
+            ):
+                code = run_links_checks(
+                    print_fn=lambda _l: None, theme=Theme(enabled=False)
+                )
+            self.assertEqual(code, expected)
