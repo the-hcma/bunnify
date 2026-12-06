@@ -575,6 +575,53 @@ class ReleaseDefaultBrowserTests(SimpleTestCase):
         self.assertEqual(message, "switched the default web browser back to Safari")
         self.assertEqual(len(pauses), 2)
 
+    def test_it_tells_the_person_to_answer_the_prompt_while_it_waits(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID)
+        defaults.accepts = False
+        said: list[str] = []
+        release_default_browser(
+            default_id=defaults.read,
+            set_default=defaults.switch,
+            safari_present=lambda: True,
+            say=said.append,
+            sleep=lambda _seconds: None,
+        )
+        self.assertEqual(len(said), 1)
+        self.assertIn("confirm", said[0])
+        self.assertIn("60 seconds", said[0])
+
+    def test_it_stays_silent_when_the_switch_lands_at_once(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID)
+        said: list[str] = []
+        release_default_browser(
+            default_id=defaults.read,
+            set_default=defaults.switch,
+            safari_present=lambda: True,
+            say=said.append,
+            sleep=lambda _seconds: None,
+        )
+        self.assertEqual(said, [])
+
+    def test_it_waits_up_to_the_settle_time_for_the_prompt(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID)
+        defaults.accepts = False
+        pauses: list[float] = []
+        release_default_browser(
+            default_id=defaults.read,
+            set_default=defaults.switch,
+            safari_present=lambda: True,
+            sleep=pauses.append,
+            settle_s=60.0,
+        )
+        self.assertAlmostEqual(sum(pauses), 60.0)
+
+    def test_the_html_association_is_left_alone(self) -> None:
+        with mock.patch(
+            "app.url_handler_app._run_with_timeout", return_value=(0, "0")
+        ) as run:
+            set_default_browser()
+        self.assertNotIn("public.html", run.call_args.args[0][-1])
+
     def test_the_real_reader_uses_the_given_home(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(
@@ -600,12 +647,12 @@ class SetDefaultBrowserTests(SimpleTestCase):
                 self.assertIn("com.apple.Safari", argv[-1])
                 self.assertIn("LSSetDefaultHandlerForURLScheme", argv[-1])
 
-    def test_it_waits_for_a_confirmation_prompt(self) -> None:
+    def test_the_call_itself_is_bounded(self) -> None:
         with mock.patch(
             "app.url_handler_app._run_with_timeout", return_value=(0, "0")
         ) as run:
             set_default_browser()
-        self.assertGreaterEqual(run.call_args.args[1], 60)
+        self.assertLessEqual(run.call_args.args[1], 30)
 
 
 class SafariInstalledTests(SimpleTestCase):

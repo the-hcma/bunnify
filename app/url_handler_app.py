@@ -258,10 +258,10 @@ SAFARI_PATHS = (
     Path("/System/Cryptexes/App/System/Applications/Safari.app"),
     Path("/System/Applications/Safari.app"),
 )
-DEFAULT_SWITCH_TIMEOUT_S = 120.0
-"""macOS may ask the person to confirm the switch, so the call can wait on them."""
-DEFAULT_SWITCH_SETTLE_S = 3.0
-"""How long to wait for Launch Services to record the switch before re-reading."""
+DEFAULT_SWITCH_TIMEOUT_S = 20.0
+"""The Launch Services call returns at once; the prompt is shown afterwards."""
+DEFAULT_SWITCH_SETTLE_S = 60.0
+"""How long to wait for the person to confirm macOS's prompt before giving up."""
 MANUAL_DEFAULT_HINT = (
     "Choose a browser in System Settings > Desktop & Dock > Default web browser"
 )
@@ -271,16 +271,17 @@ _SWITCH_SCRIPT = (
     'ObjC.import("CoreServices");'
     '$.LSSetDefaultHandlerForURLScheme($("http"), $("{app}"))'
     '+$.LSSetDefaultHandlerForURLScheme($("https"), $("{app}"))'
-    '+$.LSSetDefaultRoleHandlerForContentType($("public.html"), 0xFFFFFFFF, $("{app}"))'
 )
 
 
 def set_default_browser(scheme_app: str = SAFARI_ID) -> bool:
     """Ask Launch Services to make *scheme_app* the web browser (``True`` on status 0).
 
-    macOS may show its own confirmation for ``http`` and ``https`` and gives
-    scripts no way around it, so a ``True`` here is not proof: callers re-read
-    the default (see :func:`release_default_browser`).
+    Only the ``http`` and ``https`` handlers change; whatever else handles HTML
+    files is not ours to take over. The call returns at once and macOS then
+    shows its own confirmation for web schemes, so a ``True`` here is not
+    proof: callers wait and re-read the default (see
+    :func:`release_default_browser`).
     """
     code, output = _run_with_timeout(
         [
@@ -306,6 +307,7 @@ def release_default_browser(
     default_id: Callable[[str], str | None] | None = None,
     set_default: Callable[[], bool] | None = None,
     safari_present: Callable[[], bool] | None = None,
+    say: Callable[[str], None] | None = None,
     sleep: Callable[[float], None] | None = None,
     settle_s: float = DEFAULT_SWITCH_SETTLE_S,
 ) -> str | None:
@@ -315,9 +317,10 @@ def release_default_browser(
     ``https`` (nothing to do, nothing to say); otherwise a sentence saying what
     happened. It never raises and never blocks the uninstall: when the switch
     cannot be made (Safari missing, macOS refuses or the person declines its
-    prompt) the message says how to choose a browser by hand. The result is
-    verified by re-reading the default, because the switch can be silently
-    declined.
+    prompt) the message says how to choose a browser by hand. macOS confirms
+    the switch in a prompt of its own after the call returns, so this tells the
+    person (through *say*) and waits up to *settle_s* seconds, re-reading the
+    default, before giving up; the result is what the re-read shows.
     """
     read = default_id or (
         lambda scheme: detect_default_browser_id(home=home, scheme=scheme)
@@ -338,6 +341,11 @@ def release_default_browser(
     (set_default or set_default_browser)()
     pause = sleep or time.sleep
     deadline = settle_s
+    if still_ours() and say is not None:
+        say(
+            "macOS asks you to confirm switching the default web browser to "
+            f"Safari; waiting up to {settle_s:.0f} seconds for your answer"
+        )
     while still_ours() and deadline > 0:
         pause(0.5)
         deadline -= 0.5

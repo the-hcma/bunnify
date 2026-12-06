@@ -15,6 +15,7 @@ from django.test import SimpleTestCase
 from app.spotty_bunny_agent import (
     LINKS_USAGE,
     _sync_link_handler,
+    agent_plist_path,
     links_command,
     run_agent_command,
     status_agent,
@@ -395,10 +396,14 @@ class LifecycleTests(_Case):
         self,
     ) -> None:
         self.links("install")
-        seen: list[bool] = []
+        seen: list[tuple[bool, bool]] = []
+        plist = agent_plist_path(home=self.home)
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        plist.write_text("<plist/>", encoding="utf-8")
 
         def release() -> str:
-            seen.append(self.app.exists())
+            # Before the app is deleted and before the agent is torn down.
+            seen.append((self.app.exists(), plist.exists()))
             return "switched the default web browser back to Safari"
 
         code = uninstall_agent(
@@ -411,7 +416,7 @@ class LifecycleTests(_Case):
             print_err=self.err.append,
         )
         self.assertEqual(code, 0)
-        self.assertEqual(seen, [True])
+        self.assertEqual(seen, [(True, True)])
         self.assertTrue(any("back to Safari" in m for m in self.err))
         self.assertFalse(self.app.exists())
 

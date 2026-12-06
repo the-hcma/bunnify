@@ -611,7 +611,14 @@ def _release_default(
     never raised.
     """
     try:
-        message = (release or (lambda: release_default_browser(home=home)))()
+        message = (
+            release
+            or (
+                lambda: release_default_browser(
+                    home=home, say=lambda text: err(f"{COMMAND_NAME}: {text}")
+                )
+            )
+        )()
     except Exception as exc:  # noqa: BLE001 - never block the uninstall
         message = f"could not restore the default web browser: {exc}"
     if message:
@@ -874,6 +881,11 @@ def uninstall_agent(
         return 1
     root = home if home is not None else Path.home()
     plist = agent_plist_path(home=root)
+    # Hand the default browser back first: the person may need a while to
+    # answer macOS's prompt, and the bootout below can end the process that is
+    # waiting for it when this runs from the menu bar.
+    if handler_app_path(home=root).exists():
+        _release_default(err, link_release, home=root)
     loaded = is_agent_loaded(launchctl=launchctl)
     # Unlink first so an in-process bootout cannot leave the plist behind.
     plist.unlink(missing_ok=True)
@@ -882,8 +894,6 @@ def uninstall_agent(
     stop_spotty_bunny(pid_dir=pid_dir)
     clear_spotty_bunny_pid(pid_dir=pid_dir)
     try:
-        if handler_app_path(home=root).exists():
-            _release_default(err, link_release, home=root)
         if uninstall_handler_app(home=root, run=link_run):
             err(f"{COMMAND_NAME}: removed the link handler app")
     except OSError as exc:

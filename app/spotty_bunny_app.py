@@ -504,8 +504,12 @@ class SpottyBunnyController(NSObject):
         if not _confirm_uninstall():
             return
         logger.info("uninstall from logo menu")
-        uninstall_agent()
-        quit_ns_app(ns_app=NSApp, post_wake=_post_wake_event)
+        # Off the main thread: handing the default browser back can wait on
+        # macOS's own confirmation prompt, and the overlay must stay alive.
+        self._io.submit(self._perform_uninstall, self._uninstall_ready)
+
+    def _perform_uninstall(self) -> None:
+        uninstall_agent(print_err=lambda message: logger.info("%s", message))
 
     def upgradeSpottyBunny_(self, _sender) -> None:
         """Upgrade via pipx, rewrite the plist, then quit so KeepAlive relaunches."""
@@ -1292,6 +1296,14 @@ class SpottyBunnyController(NSObject):
             if requeue:
                 self._set_status(CHECK_FOR_UPDATES_STATUS)
                 self._schedule_update_check(force=True, announce=True)
+
+        _run_on_main(apply)
+
+    def _uninstall_ready(self, result: object) -> None:
+        def apply() -> None:
+            if isinstance(result, Exception):
+                logger.warning("uninstall failed: %s", result)
+            quit_ns_app(ns_app=NSApp, post_wake=_post_wake_event)
 
         _run_on_main(apply)
 
