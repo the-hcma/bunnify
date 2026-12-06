@@ -276,6 +276,23 @@ class AccessCheckTests(SimpleTestCase):
         denied = access_check(self.USES, {"edge": _denied("edge")})
         self.assertIn("Full Disk Access", denied.fix or "")
 
+    def test_a_remembered_list_does_not_cover_a_read_error_or_a_missing_browser(
+        self,
+    ) -> None:
+        # Only a privacy denial falls back to the remembered list at launch.
+        cached = {"Default": "Work"}
+        broken = access_check(
+            self.USES,
+            {"edge": BrowserFacts("edge", "error", None, cached, "bad json")},
+        )
+        self.assertEqual(broken.state, "warn")
+        self.assertIn("bad json", broken.detail)
+        missing = access_check(
+            self.USES, {"edge": BrowserFacts("edge", "missing", None, cached)}
+        )
+        self.assertEqual(missing.state, "warn")
+        self.assertIn("never been run", missing.detail)
+
     def test_an_unneeded_browser_that_cannot_be_read_is_not_a_problem(self) -> None:
         self.assertEqual(access_check([], {"edge": _denied("edge")}).state, "ok")
 

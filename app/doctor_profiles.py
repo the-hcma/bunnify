@@ -367,9 +367,14 @@ def access_check(
     needing = [
         (app, facts[app])
         for app in sorted(used)
-        if app in facts and facts[app].cache is None
+        # Only a macOS privacy denial falls back to the remembered list; a
+        # missing or unreadable Local State aborts routing even when a list
+        # is remembered.
+        if app in facts and (facts[app].cache is None or facts[app].access != "denied")
     ]
-    denied = [_label(app) for app, f in needing if f.access == "denied"]
+    denied = [
+        _label(app) for app, f in needing if f.access == "denied" and f.cache is None
+    ]
     if denied:
         return Check(
             "links_profile_access",
