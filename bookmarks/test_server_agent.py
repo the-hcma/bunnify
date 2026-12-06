@@ -703,10 +703,9 @@ class ServerAgentTests(SimpleTestCase):
             )
             stdout = StringIO()
             with (
-                patch("app.server_agent.check_health", return_value=True),
                 patch(
                     "app.server_agent.fetch_health",
-                    return_value=HealthStatus(ok=False),
+                    return_value=HealthStatus(ok=True),
                 ),
             ):
                 code = status_agent(
@@ -1509,8 +1508,10 @@ class StatusBuildTests(SimpleTestCase):
                     "app.server_agent._port_served_by_pid_dir",
                     return_value=owns_listener,
                 ),
-                patch("app.server_agent.check_health", return_value=healthy),
-                patch("app.server_agent.fetch_health", return_value=server),
+                patch(
+                    "app.server_agent.fetch_health",
+                    return_value=server if healthy else HealthStatus(ok=False),
+                ),
                 patch(
                     "app.server_agent.build_version",
                     return_value=f"{local[0]} ({local[1]})",
@@ -1552,6 +1553,22 @@ class StatusBuildTests(SimpleTestCase):
         self.assertIn("runs_from: source checkout", other)
         self.assertIn("Run: bunnify-server upgrade", other)
         self.assertNotIn("source checkout", other.split("warning:")[1])
+
+    def test_one_probe_decides_health_and_the_version_line(self) -> None:
+        # A server that is not healthy never reads "healthy: yes" next to
+        # "version: unknown", and the exit code agrees with the first line.
+        code, output = self._status(healthy=False, server=HealthStatus(ok=False))
+        self.assertIn("healthy: no", output)
+        self.assertIn("version: unknown", output)
+        self.assertEqual(code, 1)
+
+    def test_the_same_version_with_another_commit_is_a_mismatch_not_older(self) -> None:
+        other = HealthStatus(ok=True, version="1.4.0", commit="otherotherot")
+        _code, output = self._status(healthy=True, server=other)
+        warning = output.split("warning:")[1]
+        self.assertIn("different build", warning)
+        self.assertIn("unknown", warning)
+        self.assertNotIn("older", warning)
 
     def test_a_matching_server_has_no_warning(self) -> None:
         _code, output = self._status(

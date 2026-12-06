@@ -69,6 +69,7 @@ class LinksChecksTests(SimpleTestCase):
             with (
                 patch("app.url_router.load_url_rules", return_value=rules or []),
                 patch("app.browser_default.load_default_browser", return_value=default),
+                patch("app.browser_launch.find_installed_app", return_value="/A/x.app"),
             ):
                 return links_checks(
                     status=status,
@@ -78,7 +79,9 @@ class LinksChecksTests(SimpleTestCase):
                 )
 
     def test_not_installed_is_not_applicable_and_not_a_failure(self) -> None:
-        checks = self._checks(_status(installed=False))
+        with TemporaryDirectory() as tmp:
+            absent = Path(tmp) / "Bunnify Links.app"
+            checks = self._checks(_status(installed=False, path=absent))
         self.assertEqual([c.id for c in checks], ["links_app"])
         self.assertEqual(checks[0].state, "n/a")
         self.assertEqual(checks[0].fix, LINKS_INSTALL_FIX)
@@ -209,6 +212,15 @@ class LinksChecksTests(SimpleTestCase):
         missing = _by_id(self._checks(_status(), log=None))["links_log"]
         self.assertEqual((missing.state, missing.detail), ("ok", "no log yet"))
 
+    def test_an_unreadable_log_is_a_warning_not_a_clean_bill(self) -> None:
+        with TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "bunnify-links.log"
+            log_path.write_text("x\n", encoding="utf-8")
+            with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+                check = _log_check(log_path)
+        self.assertEqual(check.state, "warn")
+        self.assertIn("denied", check.detail)
+
     def test_an_old_log_is_history_not_a_warning(self) -> None:
         with TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "bunnify-links.log"
@@ -242,10 +254,14 @@ class LinksChecksTests(SimpleTestCase):
 
 
 class FallbackCheckTests(SimpleTestCase):
-    def _fallback(self, *, default, rules=None, env=None):  # noqa: ANN001
+    def _fallback(self, *, default, rules=None, env=None, installed="/A/x.app"):  # noqa: ANN001
         with (
             patch("app.url_router.load_url_rules", return_value=rules or []),
             patch("app.browser_default.load_default_browser", return_value=default),
+            patch(
+                "app.browser_launch.find_installed_app",
+                return_value=installed,
+            ),
         ):
             return _fallback_check(env)
 
@@ -276,6 +292,21 @@ class FallbackCheckTests(SimpleTestCase):
     ) -> None:
         rules = [self._rule("*/", app=None), self._rule("*")]
         self.assertEqual(self._fallback(default=None, rules=rules).state, "FAIL")
+
+    def test_a_default_browser_that_is_not_installed_fails(self) -> None:
+        check = self._fallback(default=BrowserSpec(app="edge"), installed=None)
+        self.assertEqual(check.state, "FAIL")
+        self.assertIn("not installed", check.detail)
+
+    def test_a_double_star_catch_all_waives_the_fallback(self) -> None:
+        self.assertEqual(
+            self._fallback(default=None, rules=[self._rule("**")]).state, "ok"
+        )
+
+    def test_a_profile_only_rule_ahead_of_a_pinned_catch_all_fails(self) -> None:
+        rules = [self._rule("*.corp/*", app=None), self._rule("*")]
+        check = self._fallback(default=None, rules=rules)
+        self.assertEqual(check.state, "FAIL")
 
     def test_a_set_default_browser_is_ok(self) -> None:
         check = self._fallback(default=BrowserSpec(app="chrome", profile="Work"))
@@ -319,6 +350,7 @@ class FallbackCheckTests(SimpleTestCase):
                 "app.browser_default.load_default_browser",
                 return_value=BrowserSpec(app="edge"),
             ) as default,
+            patch("app.browser_launch.find_installed_app", return_value="/A/x.app"),
         ):
             _fallback_check({"BUNNIFY_HOST": "box"})
         self.assertEqual(rules.call_args.kwargs["environ"]["BUNNIFY_HOST"], "box")

@@ -296,7 +296,7 @@ def _fallback_check(env: Mapping[str, str] | None) -> Check:
     unused, invalid ``default_browser`` does not fail a fully pinned setup.
     """
     from app.browser_default import load_default_browser
-    from app.browser_launch import BrowserLaunchError
+    from app.browser_launch import BrowserLaunchError, find_installed_app
     from app.url_router import load_url_rules
 
     label = "browser for links no rule matches"
@@ -315,6 +315,15 @@ def _fallback_check(env: Mapping[str, str] | None) -> Check:
     except (BrowserLaunchError, ValueError, OSError) as exc:
         return Check("links_fallback", label, "FAIL", f"cannot read it: {exc}", fix)
     if default is not None and default.app is not None:
+        if find_installed_app(default.app, home=None) is None:
+            return Check(
+                "links_fallback",
+                label,
+                "FAIL",
+                f"default_browser names {default.app}, which is not installed, so "
+                "a link no url_rules entry matches opens nothing",
+                fix,
+            )
         profile = f" ({default.profile})" if default.profile else ""
         return Check("links_fallback", label, "ok", f"{default.app}{profile}")
     reason = (
@@ -341,9 +350,14 @@ def _browser_pinned_catch_all(rules: Sequence[UrlRule]) -> bool:
     for rule in rules:
         if rule.spec.app is None:
             return False
-        if rule.match == "*":
+        if _is_catch_all(rule.match):
             return True
     return False
+
+
+def _is_catch_all(match: str) -> bool:
+    """Whether a glob is only ``*`` characters, so it matches every link."""
+    return bool(match) and set(match) == {"*"}
 
 
 def _unmatched_probe_url(env: Mapping[str, str] | None) -> str:
@@ -379,8 +393,17 @@ def _log_check(log_path: Path) -> Check:
     try:
         stat = log_path.stat()
         lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+    except FileNotFoundError:
         return Check("links_log", label, "ok", "no log yet")
+    except OSError as exc:
+        # An existing log that cannot be read must not look like a clean one.
+        return Check(
+            "links_log",
+            label,
+            "warn",
+            f"cannot read {log_path}: {exc}",
+            f"check {log_path}",
+        )
     records = [line for line in lines if line.strip()]
     if not records:
         return Check("links_log", label, "ok", "none")

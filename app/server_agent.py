@@ -20,7 +20,7 @@ from typing import Literal
 from urllib.parse import urlparse
 from xml.sax.saxutils import escape
 
-from app.client import check_health, fetch_health
+from app.client import HealthStatus, check_health, fetch_health
 from app.config import run_dir
 from app.local_server import port_is_free, stop_local_server
 from app.process_marker import SERVER_COMPONENT, build_marker_arguments
@@ -490,7 +490,10 @@ def status_agent(
     binary_ok = binary is not None and _program_launch_target_ok(Path(binary))
     port = _port_from_argv(plist_argv) if plist_argv else None
     base_url = f"http://127.0.0.1:{port}" if port else None
-    healthy = bool(base_url and check_health(base_url))
+    # One probe feeds both `healthy:` and the build lines, so a server that
+    # answers the first request cannot read "unknown" a moment later.
+    health = fetch_health(base_url) if base_url else None
+    healthy = bool(health and health.ok)
     stdout_path, stderr_path = _launchd_log_paths(plist)
     out(f"healthy: {'yes' if healthy else 'no'}")
     if base_url is None:
@@ -512,7 +515,7 @@ def status_agent(
     live_url = base_url if healthy else None
     _print_server_build(
         out,
-        base_url=live_url,
+        health=health if healthy else None,
         origin=describe_server_origin(home=root) if installed else None,
         # The plist says where the agent runs from, not that it is what
         # answered: only a verified owner picks the upgrade hint.
@@ -527,7 +530,7 @@ def status_agent(
 def _print_server_build(
     out: Callable[[str], None],
     *,
-    base_url: str | None,
+    health: HealthStatus | None,
     origin: ServerOrigin | None,
     owner: ServerOrigin | None = None,
 ) -> None:
@@ -543,15 +546,14 @@ def _print_server_build(
     """
     from app.coherence import classify_server_skew, format_build_label
 
-    health = fetch_health(base_url) if base_url else None
-    if health is None or not health.ok:
+    if health is None:
         out("version: unknown (the server is not reachable)")
     else:
         out(f"version: {format_build_label(health)}")
     out(f"cli: {build_version()}")
     if origin is not None:
         out(f"runs_from: {origin.describe()}")
-    if health is None or not health.ok:
+    if health is None:
         return
     skew = classify_server_skew(health)
     if skew == "server_behind":
@@ -564,6 +566,25 @@ def _print_server_build(
             f"warning: the running server ({format_build_label(health)}) is newer "
             f"than this CLI ({build_version()})."
         )
+    elif skew == "unknown" and _same_version_other_commit(health):
+        out(
+            f"warning: the running server ({format_build_label(health)}) is a "
+            f"different build from this CLI ({build_version()}), and which is "
+            f"newer is unknown. {server_upgrade_hint(owner)}"
+        )
+
+
+def _same_version_other_commit(health: HealthStatus) -> bool:
+    """Same package version, different commit: a real mismatch with no ordering."""
+    from app.version import get_build_info
+
+    local_version, local_commit = get_build_info()
+    return bool(
+        health.version == local_version
+        and health.commit
+        and local_commit
+        and health.commit != local_commit
+    )
 
 
 def uninstall_agent(
