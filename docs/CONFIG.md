@@ -216,13 +216,15 @@ There is deliberately no fallback to the system default browser: the command is 
 
 `bunnify route` only runs when something calls it. On macOS, `spotty-bunny install` and `spotty-bunny upgrade` also build a small app, `~/Applications/Bunnify Links.app`, that claims `http` and `https` links and runs `bunnify route <url>` for each one. It is a stand-in because macOS picks the default browser by app bundle, and Spotty Bunny itself runs inside Homebrew's `Python.app`, which cannot be one. `spotty-bunny uninstall` removes it, and `spotty-bunny status` has a `link_handler:` line.
 
-macOS does not let a script change the default browser, so the last step is yours: **System Settings → Desktop & Dock → Default web browser → Bunnify Links**. After that, links clicked in other apps go through your `url_rules`.
+A script can ask macOS to change the default browser but cannot confirm it for you, so the last step is yours: **System Settings → Desktop & Dock → Default web browser → Bunnify Links**. After that, links clicked in other apps go through your `url_rules`.
 
 ```bash
 spotty-bunny links status      # installed? current? the default browser? can its bunnify route?
 spotty-bunny links install     # build, sign and register it without restarting the service
-spotty-bunny links uninstall
+spotty-bunny links uninstall   # also what spotty-bunny uninstall runs for the app
 ```
+
+Uninstalling while Bunnify Links is the default web browser (for `http` or `https`) first asks macOS to hand the default back to Safari, then removes the app, and says what happened. macOS then shows its own confirmation, so the command tells you to answer it and waits up to a minute, re-reading the default to see whether it took. When it did not (you declined or did not answer, macOS refused, or Safari was not found), the message tells you to choose a browser in **System Settings → Desktop & Dock → Default web browser**, and the app is removed anyway. Only the `http` and `https` handlers change, and nothing is switched when Bunnify Links is not the default.
 
 The app has no Full Disk Access, so it cannot read the browser's profile list itself. Whenever bunnify can read it (opening a browser-pinned shortcut or `bunnify route` from a terminal, `spotty-bunny links install`, `spotty-bunny install`, or `spotty-bunny upgrade`; listing profiles with `bunnify browsers` does not save them), it remembers the profile names in `browser-profiles-<id>.json` files (one per browser) in the data directory, and the app resolves names from that. After you create or rename a browser profile, run `spotty-bunny links install` from a terminal to refresh the names.
 
