@@ -478,6 +478,89 @@ class UnreadableConfigProfileChecksTests(SimpleTestCase):
         self.assertIn("XDG_CONFIG_HOME", by_id["links_env"].detail)
 
 
+class DefaultBrowserUnreadableTests(SimpleTestCase):
+    def test_explicit_profiles_are_still_checked_and_borrowing_ones_flagged(
+        self,
+    ) -> None:
+        from app.browser_launch import BrowserLaunchError
+        from app.doctor_checks import _profile_checks
+        from app.doctor_profiles import BrowserFacts
+        from app.url_router import UrlRule
+
+        rules = [
+            UrlRule("*://a/*", BrowserSpec(app="edge", profile="Ghost")),
+            UrlRule("*://b/*", BrowserSpec(profile="Other")),
+        ]
+        facts = {
+            "edge": BrowserFacts(
+                app="edge", access="read", live={}, cache={}, reason=""
+            )
+        }
+        with (
+            patch("app.url_router.load_url_rules", return_value=rules),
+            patch(
+                "app.browser_default.load_default_browser",
+                side_effect=BrowserLaunchError("bad default"),
+            ),
+        ):
+            checks = _profile_checks({}, home=None, facts=lambda: facts, current_env={})
+        profiles = _by_id(checks)["links_profiles"]
+        self.assertEqual(profiles.state, "FAIL")
+        self.assertIn("Ghost", profiles.detail)
+        self.assertIn("unverified", profiles.detail)
+        self.assertIn("bad default", profiles.detail)
+
+    def test_a_clean_result_becomes_a_warning_naming_the_unverified_part(
+        self,
+    ) -> None:
+        from app.browser_launch import BrowserLaunchError
+        from app.doctor_checks import _profile_checks
+
+        with (
+            patch("app.url_router.load_url_rules", return_value=[]),
+            patch(
+                "app.browser_default.load_default_browser",
+                side_effect=BrowserLaunchError("bad default"),
+            ),
+        ):
+            checks = _profile_checks({}, home=None, facts=lambda: {}, current_env={})
+        profiles = _by_id(checks)["links_profiles"]
+        self.assertEqual(profiles.state, "warn")
+        self.assertIn("unverified", profiles.detail)
+
+
+class ProfileFactsBeforeRouteProbeTests(SimpleTestCase):
+    def test_facts_are_read_before_the_route_probe_but_listed_after_it(self) -> None:
+        order: list[str] = []
+
+        def facts():  # noqa: ANN202
+            order.append("facts")
+            return {}
+
+        def run(argv):  # noqa: ANN001, ANN202
+            if "route" in argv:  # the signature check also runs a command
+                order.append("probe")
+            return _run_ok(argv)
+
+        with TemporaryDirectory() as tmp:
+            with (
+                patch("app.url_router.load_url_rules", return_value=[]),
+                patch("app.browser_default.load_default_browser", return_value=None),
+            ):
+                checks = links_checks(
+                    status=_status(route_env={}),
+                    run=run,
+                    log_path=Path(tmp) / "none.log",
+                    http_default_id=lambda: BUNDLE_ID,
+                    profile_count=lambda: None,
+                    profile_facts=facts,
+                    current_env={},
+                )
+        self.assertLess(order.index("facts"), order.index("probe"))
+        ids = [c.id for c in checks]
+        self.assertLess(ids.index("links_route"), ids.index("links_profiles"))
+
+
 class ProfileCachePathTests(SimpleTestCase):
     """The remembered list is read from the app's data directory, not the shell's."""
 

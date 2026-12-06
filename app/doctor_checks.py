@@ -13,6 +13,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -137,6 +138,16 @@ def links_checks(
             )
         )
     checks.append(_signature_check(handler.path, runner))
+    # Read the profile facts before the route probe: ``route --dry-run`` saves
+    # the live profile list into the cache, which would repair a stale or
+    # missing cache before it is checked. They are listed after the fallback
+    # check as before.
+    profile_results = _profile_checks(
+        handler.route_env,
+        home=home,
+        facts=profile_facts,
+        current_env=current_env,
+    )
     if handler.problem is not None:
         checks.append(
             Check(
@@ -166,14 +177,7 @@ def links_checks(
         )
         checks.append(_route_check(handler.bunnify, runner, handler.route_env))
     checks.append(_fallback_check(handler.route_env))
-    checks.extend(
-        _profile_checks(
-            handler.route_env,
-            home=home,
-            facts=profile_facts,
-            current_env=current_env,
-        )
-    )
+    checks.extend(profile_results)
     checks.append(_default_browser_check(handler.is_default, http_default_id))
     checks.append(_log_check(log_path or _links_log_path(home)))
     return checks
@@ -195,9 +199,9 @@ def _profile_checks(
     from app.url_router import load_url_rules
 
     environ = _app_environ(env)
+    default_problem = ""
     try:
         rules = load_url_rules(environ=environ)
-        default = load_default_browser(environ=environ)
     except (BrowserLaunchError, ValueError, OSError) as exc:
         # links_fallback already fails on an unreadable config. The checks that
         # do not need it still run: a difference in location overrides is a
@@ -205,6 +209,12 @@ def _profile_checks(
         rules, default, unreadable = [], None, str(exc)
     else:
         unreadable = ""
+        try:
+            default = load_default_browser(environ=environ)
+        except (BrowserLaunchError, ValueError, OSError) as exc:
+            # The rules still say which profiles they name outright; only the
+            # uses that borrow the default's browser cannot be resolved.
+            default, default_problem = None, str(exc)
     # The app's own cache lives in the data directory its environment names.
     cache_path = data_dir(environ=environ) / PROFILE_CACHE_NAME
     known = (
@@ -227,6 +237,18 @@ def _profile_checks(
                     check.label,
                     "skip",
                     f"cannot read the config: {unreadable}",
+                )
+    if default_problem:
+        for index, check in enumerate(checks):
+            if check.id == "links_profiles":
+                checks[index] = replace(
+                    check,
+                    state="warn" if check.state == "ok" else check.state,
+                    detail=(
+                        f"{check.detail}; rules and default_browser that rely on "
+                        f"the default browser are unverified: cannot read "
+                        f"default_browser: {default_problem}"
+                    ),
                 )
     return checks
 
