@@ -44,7 +44,7 @@ APP_NAME = "Bunnify Links.app"
 BUNDLE_ID = "com.thehcma.bunnify.links"
 
 
-HANDLER_VERSION = 5
+HANDLER_VERSION = 6
 """Bump when the generated app changes, so ``upgrade`` rebuilds older ones."""
 
 
@@ -60,6 +60,8 @@ class HandlerStatus:
     """The ``bunnify`` executable the installed app runs, when it is installed."""
     problem: str | None = None
     """Why the installed app cannot route links, when its ``bunnify`` is unusable."""
+    route_env: Mapping[str, str] | None = None
+    """The :data:`ROUTE_ENV_VARS` baked in at install, or ``None`` if not recorded."""
 
 
 LOCK_NAME = ".bunnify-links.lock"
@@ -177,6 +179,7 @@ def handler_status(
         current=current,
         is_default=bool(identifier) and str(identifier).lower() == BUNDLE_ID,
         bunnify=baked,
+        route_env=_baked_env(plist),
         problem=(
             _baked_problem(baked, run or _probe_run)
             if installed and check_bunnify
@@ -213,7 +216,9 @@ def install_handler_app(
             build_script(str(bunnify), _route_env(environ)), encoding="utf-8"
         )
         _run_checked(runner, ["osacompile", "-o", str(built), str(source)], "build")
-        _patch_info_plist(built / "Contents" / "Info.plist", bunnify)
+        _patch_info_plist(
+            built / "Contents" / "Info.plist", bunnify, _route_env(environ)
+        )
         # Sign before touching the installed app: a failure here must leave the
         # working one alone (it may be the default browser).
         _run_checked(
@@ -245,6 +250,7 @@ def uninstall_handler_app(
     return True
 
 
+_ENV_KEY = "BunnifyLinksEnv"
 _BUNNIFY_PATH_KEY = "BunnifyLinksBunnify"
 
 _VERSION_KEY = "BunnifyLinksVersion"
@@ -253,6 +259,14 @@ _VERSION_KEY = "BunnifyLinksVersion"
 def _applescript_string(text: str) -> str:
     """``text`` made safe inside an AppleScript string literal."""
     return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _baked_env(plist: Mapping[str, object] | None) -> dict[str, str] | None:
+    """The route environment the app was built with, or ``None`` if not recorded."""
+    raw = None if plist is None else plist.get(_ENV_KEY)
+    if not isinstance(raw, dict):
+        return None
+    return {str(key): str(value) for key, value in raw.items()}
 
 
 def _baked_problem(baked: str | None, runner: RunFn) -> str | None:
@@ -320,7 +334,9 @@ def _handler_lock(directory: Path) -> Iterator[None]:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def _patch_info_plist(path: Path, bunnify: Path) -> None:
+def _patch_info_plist(
+    path: Path, bunnify: Path, route_env: Mapping[str, str] | None = None
+) -> None:
     """Make the compiled applet a web-link handler with its own identity.
 
     ``osacompile`` writes an applet with no bundle identifier, no URL types and a
@@ -359,6 +375,7 @@ def _patch_info_plist(path: Path, bunnify: Path) -> None:
             "NSUserActivityTypes": ["NSUserActivityTypeBrowsingWeb"],
             "LSUIElement": True,
             _BUNNIFY_PATH_KEY: str(bunnify),
+            _ENV_KEY: dict(route_env or {}),
             _VERSION_KEY: HANDLER_VERSION,
         }
     )

@@ -176,6 +176,19 @@ class InstallTests(_HomeCase):
         self.assertEqual(info["BunnifyLinksVersion"], HANDLER_VERSION)
         self.assertEqual(info["BunnifyLinksBunnify"], str(self.bunnify))
 
+    def test_it_records_the_route_environment_it_bakes_in(self) -> None:
+        self.install(environ={"XDG_CONFIG_HOME": "/cfg", "HOME": "/ignored"})
+        self.assertEqual(self.info()["BunnifyLinksEnv"], {"XDG_CONFIG_HOME": "/cfg"})
+        self.assertEqual(
+            self.status_for_env(),
+            {"XDG_CONFIG_HOME": "/cfg"},
+        )
+
+    def status_for_env(self):
+        return handler_status(
+            home=self.home, default_id=lambda: None, run=self.tools
+        ).route_env
+
     def test_privacy_prompts_the_applet_never_needs_are_dropped(self) -> None:
         self.install()
         self.assertEqual(
@@ -375,6 +388,17 @@ class StatusTests(_HomeCase):
             info["BunnifyLinksBunnify"] = value
         with path.open("wb") as handle:
             plistlib.dump(info, handle)
+
+    def test_an_app_without_the_env_record_reports_none(self) -> None:
+        self.install()
+        path = (
+            self.home / "Applications" / "Bunnify Links.app" / "Contents" / "Info.plist"
+        )
+        info = self.info()
+        info.pop("BunnifyLinksEnv", None)
+        with path.open("wb") as handle:
+            plistlib.dump(info, handle)
+        self.assertIsNone(self.status(bunnify=self.bunnify).route_env)
 
     def test_a_healthy_app_has_no_problem(self) -> None:
         self.install()

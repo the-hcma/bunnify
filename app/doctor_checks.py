@@ -10,7 +10,7 @@ server.
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -27,6 +27,7 @@ LINKS_LOG_NAME = "bunnify-links.log"
 LINKS_LOG_TAIL_LINES = 20
 LINKS_ROUTE_PROBE_URL = "https://example.com/"
 CODESIGN = "/usr/bin/codesign"
+ENV_TOOL = "/usr/bin/env"
 
 RunFn = Callable[[Sequence[str]], tuple[int, str]]
 
@@ -148,7 +149,7 @@ def links_checks(
                 handler.bunnify or "unknown",
             )
         )
-        checks.append(_route_check(handler.bunnify, runner))
+        checks.append(_route_check(handler.bunnify, runner, handler.route_env))
     if handler.is_default:
         checks.append(
             Check(
@@ -186,8 +187,17 @@ def _signature_check(app: Path, run: RunFn) -> Check:
     )
 
 
-def _route_check(bunnify: str | None, run: RunFn) -> Check:
-    """Dry-run a link no rule needs to match, through the app's own bunnify."""
+def _route_check(
+    bunnify: str | None, run: RunFn, env: Mapping[str, str] | None
+) -> Check:
+    """Dry-run a link no rule needs to match, the way the app runs ``route``.
+
+    The app puts the location overrides it was built with in front of the
+    command, and a Finder-launched app inherits none of a shell's, so the probe
+    sets exactly those and unsets every other one. An app that predates the
+    record (``env`` is ``None``) is probed in this shell's environment, which
+    the detail says.
+    """
     if not bunnify:
         return Check(
             "links_route",
@@ -195,15 +205,25 @@ def _route_check(bunnify: str | None, run: RunFn) -> Check:
             "skip",
             "the app does not record its bunnify",
         )
-    code, output = run([bunnify, "route", "--dry-run", LINKS_ROUTE_PROBE_URL])
+    from app.url_handler_app import ROUTE_ENV_VARS
+
+    prefix: list[str] = []
+    if env is not None:
+        prefix = [ENV_TOOL]
+        for var in ROUTE_ENV_VARS:
+            if var not in env:
+                prefix += ["-u", var]
+        prefix += [f"{key}={value}" for key, value in env.items()]
+    code, output = run([*prefix, bunnify, "route", "--dry-run", LINKS_ROUTE_PROBE_URL])
     detail = output.splitlines()[-1] if output else ""
+    note = "" if env is not None else " (probed in this shell's environment)"
     if code == 0:
-        return Check("links_route", "a link routes to a browser", "ok", detail)
+        return Check("links_route", "a link routes to a browser", "ok", detail + note)
     return Check(
         "links_route",
         "a link routes to a browser",
         "FAIL",
-        detail or f"bunnify route exited {code}",
+        (detail or f"bunnify route exited {code}") + note,
         "bunnify browsers default (or add a url_rules entry)",
     )
 

@@ -123,6 +123,40 @@ class LinksChecksTests(SimpleTestCase):
             seen,
         )
 
+    def test_the_probe_sets_the_baked_env_and_unsets_the_rest(self) -> None:
+        seen: list[list[str]] = []
+
+        def run(argv):  # noqa: ANN001
+            seen.append(list(argv))
+            return _run_ok(argv)
+
+        self._checks(_status(route_env={"XDG_CONFIG_HOME": "/cfg"}), run=run)
+        probe = next(argv for argv in seen if "route" in argv)
+        self.assertEqual(probe[0], "/usr/bin/env")
+        self.assertEqual(
+            probe[probe.index("XDG_CONFIG_HOME=/cfg")], "XDG_CONFIG_HOME=/cfg"
+        )
+        for var in ("BUNNIFY_DATA_DIR", "BUNNIFY_HOST", "XDG_DATA_HOME"):
+            index = probe.index(var)
+            self.assertEqual(probe[index - 1], "-u")
+        self.assertNotIn(
+            "XDG_CONFIG_HOME", probe[: probe.index("XDG_CONFIG_HOME=/cfg")]
+        )
+        self.assertEqual(
+            probe[-4:],
+            [
+                "/home/me/.local/bin/bunnify",
+                "route",
+                "--dry-run",
+                "https://example.com/",
+            ],
+        )
+
+    def test_an_app_without_the_env_record_is_probed_in_this_shell(self) -> None:
+        check = _by_id(self._checks(_status(route_env=None)))["links_route"]
+        self.assertEqual(check.state, "ok")
+        self.assertIn("probed in this shell's environment", check.detail)
+
     def test_not_the_default_browser_and_an_old_handler_are_warnings(self) -> None:
         checks = self._checks(_status(is_default=False, current=False))
         by_id = _by_id(checks)
