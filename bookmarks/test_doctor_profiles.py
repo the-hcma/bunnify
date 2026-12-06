@@ -198,6 +198,23 @@ class EnvCheckTests(SimpleTestCase):
         self.assertIn("BUNNIFY_HOST: app box, shell unset", check.detail)
         self.assertIn("XDG_DATA_HOME: app unset, shell /data", check.detail)
 
+    def test_a_blank_value_is_the_same_as_unset(self) -> None:
+        # The app never records a blank override and data_dir ignores one.
+        for blank in ("", "   "):
+            with self.subTest(blank=repr(blank)):
+                self.assertEqual(
+                    env_check({}, {"XDG_CONFIG_HOME": blank}, ENV_NAMES).state, "ok"
+                )
+                self.assertEqual(
+                    env_check({"XDG_CONFIG_HOME": blank}, {}, ENV_NAMES).state, "ok"
+                )
+        self.assertEqual(
+            env_check(
+                {"BUNNIFY_HOST": " box "}, {"BUNNIFY_HOST": "box"}, ENV_NAMES
+            ).state,
+            "ok",
+        )
+
     def test_only_the_named_variables_count(self) -> None:
         self.assertEqual(
             env_check({}, {"HOME": "/h", "PATH": "/p"}, ENV_NAMES).state, "ok"
@@ -230,6 +247,22 @@ class AccessCheckTests(SimpleTestCase):
     def test_a_remembered_list_is_enough_when_the_terminal_cannot_read(self) -> None:
         check = access_check(self.USES, {"edge": _denied("edge", {"Default": "Work"})})
         self.assertEqual(check.state, "ok")
+
+    def test_only_a_privacy_denial_points_to_full_disk_access(self) -> None:
+        never_run = access_check(self.USES, {"edge": BrowserFacts("edge", "missing")})
+        self.assertEqual(never_run.state, "warn")
+        self.assertIn("never been run", never_run.detail)
+        self.assertNotIn("Full Disk Access", never_run.fix or "")
+        self.assertIn("start the browser once", never_run.fix or "")
+        broken = access_check(
+            self.USES,
+            {"edge": BrowserFacts("edge", "error", None, None, "bad json")},
+        )
+        self.assertEqual(broken.state, "warn")
+        self.assertIn("bad json", broken.detail)
+        self.assertIn("does not change this", broken.fix or "")
+        denied = access_check(self.USES, {"edge": _denied("edge")})
+        self.assertIn("Full Disk Access", denied.fix or "")
 
     def test_an_unneeded_browser_that_cannot_be_read_is_not_a_problem(self) -> None:
         self.assertEqual(access_check([], {"edge": _denied("edge")}).state, "ok")

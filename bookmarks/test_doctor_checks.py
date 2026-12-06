@@ -478,6 +478,45 @@ class UnreadableConfigProfileChecksTests(SimpleTestCase):
         self.assertIn("XDG_CONFIG_HOME", by_id["links_env"].detail)
 
 
+class ProfileCachePathTests(SimpleTestCase):
+    """The remembered list is read from the app's data directory, not the shell's."""
+
+    def _cache_path(self, env, shell):  # noqa: ANN001
+        from app.doctor_checks import _profile_checks
+
+        seen: dict[str, Path] = {}
+
+        def fake(*, cache_path, home=None, **_kwargs):  # noqa: ANN001
+            seen["path"] = cache_path
+            return {}
+
+        with (
+            patch.dict("os.environ", shell, clear=False),
+            patch("app.url_router.load_url_rules", return_value=[]),
+            patch("app.browser_default.load_default_browser", return_value=None),
+            patch("app.doctor_profiles.gather_facts", fake),
+        ):
+            _profile_checks(env, home=None, facts=None, current_env={})
+        return seen["path"]
+
+    def test_the_apps_bunnify_data_dir_wins_over_the_shells(self) -> None:
+        path = self._cache_path(
+            {"BUNNIFY_DATA_DIR": "/app/data"}, {"BUNNIFY_DATA_DIR": "/shell/data"}
+        )
+        self.assertEqual(path, Path("/app/data") / "browser-profiles.json")
+
+    def test_the_apps_xdg_data_home_is_used_and_the_shells_is_not(self) -> None:
+        path = self._cache_path(
+            {"XDG_DATA_HOME": "/app/xdg"},
+            {"XDG_DATA_HOME": "/shell/xdg", "BUNNIFY_DATA_DIR": ""},
+        )
+        self.assertEqual(path, Path("/app/xdg") / "bunnify" / "browser-profiles.json")
+
+    def test_an_override_only_the_shell_has_is_not_the_apps(self) -> None:
+        path = self._cache_path({}, {"BUNNIFY_DATA_DIR": "/shell/data"})
+        self.assertNotEqual(path.parent, Path("/shell/data"))
+
+
 class BrowserProfileCountTests(SimpleTestCase):
     def _count(self, found, errors=(), raises=None):  # noqa: ANN001
         def fake(*, home=None, on_error=None):  # noqa: ANN001

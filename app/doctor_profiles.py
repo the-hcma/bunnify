@@ -286,6 +286,12 @@ def _cache_problems(
     return problems
 
 
+def _set_value(value: str | None) -> str | None:
+    """A blank override counts as unset, as the app's recorder and ``data_dir`` do."""
+    stripped = (value or "").strip()
+    return stripped or None
+
+
 def env_check(
     baked: Mapping[str, str] | None, current: Mapping[str, str], names: Sequence[str]
 ) -> Check:
@@ -306,7 +312,7 @@ def env_check(
         )
     differences = []
     for name in names:
-        built, now = baked.get(name), current.get(name)
+        built, now = _set_value(baked.get(name)), _set_value(current.get(name))
         if built != now:
             differences.append(
                 f"{name}: app {built if built is not None else 'unset'}, "
@@ -349,19 +355,44 @@ def access_check(
         f"it uses the remembered list ({remembered})"
     )
     used = {use.app for use in uses}
-    stuck = [
-        _label(app)
+    needing = [
+        (app, facts[app])
         for app in sorted(used)
-        if app in facts and facts[app].access != "read" and facts[app].cache is None
+        if app in facts and facts[app].cache is None
     ]
-    if stuck:
+    denied = [_label(app) for app, f in needing if f.access == "denied"]
+    if denied:
         return Check(
             "links_profile_access",
             label,
             "warn",
-            f"{detail}. Nothing can refresh the list for {', '.join(stuck)}",
+            f"{detail}. Nothing can refresh the list for {', '.join(denied)}",
             "give your terminal Full Disk Access (docs/CONFIG.md, Browser and "
             "profile), then " + LINKS_REFRESH_FIX,
+        )
+    # Full Disk Access does not help these: a browser that never ran has no
+    # profiles yet, and unreadable state is the browser's own problem.
+    never_run = [_label(app) for app, f in needing if f.access == "missing"]
+    if never_run:
+        return Check(
+            "links_profile_access",
+            label,
+            "warn",
+            f"{detail}. {', '.join(never_run)} has never been run, so it has no "
+            "profiles to remember",
+            "start the browser once, then " + LINKS_REFRESH_FIX,
+        )
+    broken = [
+        f"{_label(app)} ({f.reason})" for app, f in needing if f.access == "error"
+    ]
+    if broken:
+        return Check(
+            "links_profile_access",
+            label,
+            "warn",
+            f"{detail}. Cannot read the profile list: {'; '.join(broken)}",
+            "repair or remove the browser's Local State; Full Disk Access does "
+            "not change this",
         )
     return Check("links_profile_access", label, "ok", detail)
 
