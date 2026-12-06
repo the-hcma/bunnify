@@ -576,7 +576,7 @@ class SpottyBunnyAboutInfoTests(SimpleTestCase):
                     return_value=True,
                 ),
                 patch("app.server_agent.describe_server_origin", return_value=origin),
-                patch("app.server_agent.is_agent_loaded", return_value=True),
+                patch("app.server_agent._port_served_by_pid_dir", return_value=True),
             ):
                 self.assertEqual(_server_origin(url), expected)
         with patch(

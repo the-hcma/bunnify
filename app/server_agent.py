@@ -319,9 +319,10 @@ def _is_bunnify_checkout(root: Path) -> bool:
         return False
     try:
         with (root / "pyproject.toml").open("rb") as handle:
-            name = tomllib.load(handle).get("project", {}).get("name")
+            project = tomllib.load(handle).get("project")
     except OSError, tomllib.TOMLDecodeError:
         return False
+    name = project.get("name") if isinstance(project, dict) else None
     return isinstance(name, str) and name.lower() == "bunnify"
 
 
@@ -346,15 +347,15 @@ def server_origin_for_url(
     base_url: str,
     *,
     home: Path | None = None,
-    launchctl: LaunchctlFn | None = None,
 ) -> ServerOrigin | None:
     """The LaunchAgent's origin, only when it is the server at *base_url*.
 
     Local mode does not prove the configured server belongs to the installed
     LaunchAgent, so all of these must hold before its program is called that
     server's origin: the URL addresses this machine, its port is the plist's,
-    and launchd has the agent loaded (a plist left on disk after a stop says
-    nothing about whatever now listens on that port).
+    and the process listening there is managed by the LaunchAgent's pid
+    directory (a plist left on disk after a stop, or a retrying agent beside a
+    manually started server, says nothing about whatever answers on that port).
     """
     origin = describe_server_origin(home=home)
     if origin is None:
@@ -368,7 +369,7 @@ def server_origin_for_url(
         return None
     if url_port != origin.port:
         return None
-    return origin if is_agent_loaded(launchctl=launchctl) else None
+    return origin if _port_served_by_pid_dir(origin.port, launchd_pid_dir()) else None
 
 
 def _pipx_server_command() -> str:
@@ -389,11 +390,12 @@ def server_upgrade_hint(origin: ServerOrigin | None) -> str:
     pipx_command = _pipx_server_command()
     clear_pin = f"{PROGRAM_ENV_VAR}={PROGRAM_AUTO} {pipx_command}"
     if origin is not None and origin.kind == "checkout":
-        command = clear_pin if origin.pinned else pipx_command
+        # Always clear the pin: one inherited from the shell would also keep
+        # the server on the checkout.
         return (
             f"The server runs from a source checkout ({origin.root}), which "
             "a plain `bunnify-server upgrade` keeps in place: update that "
-            f"checkout, or run `{command}` (the pipx install's command) to move "
+            f"checkout, or run `{clear_pin}` (the pipx install's command) to move "
             "the server to the pipx install."
         )
     if origin is not None and origin.pinned:

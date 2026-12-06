@@ -1228,34 +1228,55 @@ class ServerOriginTests(SimpleTestCase):
             self.assertIsNone(describe_server_origin(home=Path(tmp)))
 
     def test_upgrade_hint_depends_on_where_the_server_runs(self) -> None:
-        from app.server_agent import ServerOrigin, server_upgrade_hint
-
-        self.assertEqual(server_upgrade_hint(None), "Run: bunnify-server upgrade")
-        self.assertEqual(
-            server_upgrade_hint(ServerOrigin("pipx", "/p", "/q")),
-            "Run: bunnify-server upgrade",
-        )
-        with patch.dict("os.environ", {"PIPX_BIN_DIR": "/opt/my bin"}):
-            checkout = server_upgrade_hint(ServerOrigin("checkout", "/s/b", "/q", "/s"))
-        self.assertIn("source checkout (/s)", checkout)
-        # The configured pipx bin directory, shell-quoted.
         import shlex
 
-        expected = shlex.quote(str(Path("/opt/my bin") / "bunnify-server"))
-        self.assertIn(f"{expected} upgrade", checkout)
-        self.assertNotIn("BUNNIFY_SERVER_PROGRAM", checkout)
-        pinned = server_upgrade_hint(
-            ServerOrigin("checkout", "/s/b", "/q", "/s", pinned=True)
-        )
-        self.assertIn("BUNNIFY_SERVER_PROGRAM=auto ", pinned)
-        self.assertIn("bunnify-server upgrade", pinned)
-        elsewhere = server_upgrade_hint(
-            ServerOrigin("other", "/opt/old/bin/bunnify-server", "/q", pinned=True)
-        )
-        self.assertIn("pinned to /opt/old/bin/bunnify-server", elsewhere)
-        self.assertIn("BUNNIFY_SERVER_PROGRAM=auto", elsewhere)
-        pipx_pinned = server_upgrade_hint(ServerOrigin("pipx", "/p", "/q", pinned=True))
-        self.assertIn("BUNNIFY_SERVER_PROGRAM=auto", pipx_pinned)
+        from app.server_agent import ServerOrigin, server_upgrade_hint
+
+        # Deterministic whatever PIPX_BIN_DIR the test process inherited.
+        with patch.dict("os.environ", {"PIPX_BIN_DIR": "/opt/my bin"}):
+            command = shlex.quote(str(Path("/opt/my bin") / "bunnify-server"))
+            clear_pin = f"BUNNIFY_SERVER_PROGRAM=auto {command} upgrade"
+            self.assertEqual(server_upgrade_hint(None), "Run: bunnify-server upgrade")
+            self.assertEqual(
+                server_upgrade_hint(ServerOrigin("pipx", "/p", "/q")),
+                "Run: bunnify-server upgrade",
+            )
+            # A checkout always clears the pin: one inherited from the shell
+            # would otherwise keep the server on the checkout too.
+            for pinned in (False, True):
+                checkout = server_upgrade_hint(
+                    ServerOrigin("checkout", "/s/b", "/q", "/s", pinned=pinned)
+                )
+                self.assertIn("source checkout (/s)", checkout)
+                self.assertIn(f"`{clear_pin}`", checkout)
+            elsewhere = server_upgrade_hint(
+                ServerOrigin("other", "/opt/old/bin/bunnify-server", "/q", pinned=True)
+            )
+            self.assertIn("pinned to /opt/old/bin/bunnify-server", elsewhere)
+            self.assertIn(f"`{clear_pin}`", elsewhere)
+            pipx_pinned = server_upgrade_hint(
+                ServerOrigin("pipx", "/p", "/q", pinned=True)
+            )
+            self.assertIn(f"`{clear_pin}`", pipx_pinned)
+
+    def test_a_non_table_project_is_not_a_bunnify_checkout(self) -> None:
+        from app.server_agent import describe_server_origin
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            broken = root / "work" / "broken"
+            (broken / "app").mkdir(parents=True)
+            (broken / "bin").mkdir()
+            (broken / "pyproject.toml").write_text(
+                'project = "broken"\n', encoding="utf-8"
+            )
+            program = broken / "bin" / "bunnify-server"
+            program.write_text("", encoding="utf-8")
+            home = root / "home"
+            self._home_with_program(home, program)
+            origin = describe_server_origin(home=home)
+        assert origin is not None
+        self.assertEqual(origin.kind, "other")
 
     def test_an_unrelated_project_is_not_a_bunnify_checkout(self) -> None:
         from app.server_agent import describe_server_origin
@@ -1360,14 +1381,14 @@ class ServerOriginTests(SimpleTestCase):
                 assert origin is not None
                 self.assertEqual(origin.pinned, pinned)
 
-    def test_origin_for_url_needs_this_machine_the_port_and_a_loaded_agent(
+    def test_origin_for_url_needs_this_machine_the_port_and_an_owned_listener(
         self,
     ) -> None:
         from app.server_agent import ServerOrigin, server_origin_for_url
 
         origin = ServerOrigin("pipx", "/p", "/q", port=8000)
         with patch("app.server_agent.describe_server_origin", return_value=origin):
-            with patch("app.server_agent.is_agent_loaded", return_value=True):
+            with patch("app.server_agent._port_served_by_pid_dir", return_value=True):
                 self.assertEqual(server_origin_for_url("http://127.0.0.1:8000"), origin)
                 self.assertEqual(server_origin_for_url("http://localhost:8000"), origin)
                 self.assertIsNone(server_origin_for_url("http://127.0.0.1:8765"))
@@ -1375,8 +1396,9 @@ class ServerOriginTests(SimpleTestCase):
                 self.assertIsNone(server_origin_for_url("http://127.0.0.1:99999"))
                 # Another machine on the same port is not this LaunchAgent's server.
                 self.assertIsNone(server_origin_for_url("http://remote.example:8000"))
-            with patch("app.server_agent.is_agent_loaded", return_value=False):
-                # A plist left on disk after a stop owns nothing.
+            with patch("app.server_agent._port_served_by_pid_dir", return_value=False):
+                # A plist left on disk, or a manually started server on the
+                # port, is not a listener the LaunchAgent owns.
                 self.assertIsNone(server_origin_for_url("http://127.0.0.1:8000"))
         with patch("app.server_agent.describe_server_origin", return_value=None):
             self.assertIsNone(server_origin_for_url("http://127.0.0.1:8000"))
