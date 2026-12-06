@@ -3,6 +3,7 @@
   "packages": {
     ".": {
       "release-type": "python",
+      "release-as": "1.6.1",
       "package-name": "bunnify",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
