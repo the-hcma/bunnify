@@ -45,21 +45,31 @@ release_is_available() {
     grep --fixed-strings --quiet "${package}-${version}" "$simple_file"
 }
 
+# uv's messages for a release the index cannot see yet and for a transient
+# network problem. Anything else (a bad invocation, a broken build) is permanent.
+is_transient_install_failure() {
+  grep --extended-regexp --ignore-case --quiet \
+    'no version of|no matching distribution|failed to fetch|error sending request|connection (reset|refused|closed)|timed out|temporary failure|dns error|(http status|status code):? ?(429|5[0-9][0-9])' \
+    "$1"
+}
+
 # A cached copy of the package index can predate the release even after PyPI
 # serves it (a CI job restores uv's cache), so ask uv to refetch this package's
-# metadata, and retry a few times in case the index is still settling.
+# metadata, and retry a few times, only for failures that can clear by waiting.
 install_release() {
   local -r version="$1"
   local -r venv_dir="$2"
+  local -r log_file="${temp_root}/install.log"
   local attempt
 
   for ((attempt = 1; attempt <= install_attempts; attempt++)); do
     if timeout 180 uv pip install \
       --python "${venv_dir}/bin/python" \
       --refresh-package "$package" \
-      "${package}==${version}"; then
+      "${package}==${version}" 2>&1 | tee "$log_file"; then
       return 0
     fi
+    is_transient_install_failure "$log_file" || return 1
     if ((attempt < install_attempts)); then
       printf 'verify-pypi-release: install attempt %d of %d failed; retrying in %ds\n' \
         "$attempt" "$install_attempts" "$install_retry_delay_s" >&2
