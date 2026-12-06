@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.2](https://github.com/the-hcma/bunnify/compare/bunnify-v1.6.1...bunnify-v1.6.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **links:** say macOS asks twice when switching the default browser, and which scheme is left ([#668](https://github.com/the-hcma/bunnify/issues/668)) ([5fd2b39](https://github.com/the-hcma/bunnify/commit/5fd2b3969d8a9724893c951aa50f2f46f1b8a8ec))
+
 ## [1.6.1](https://github.com/the-hcma/bunnify/compare/bunnify-v1.6.0...bunnify-v1.6.1) (2026-12-06)
 
 
