@@ -498,6 +498,20 @@ class StatusTests(_HomeCase):
         self.assertFalse(self.status().installed)
 
 
+class _Clock:
+    """A fake monotonic clock that only moves when something sleeps or reads."""
+
+    def __init__(self, *, per_read: float = 0.0) -> None:
+        self.t = 0.0
+        self.per_read = per_read
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.t += seconds
+
+
 class _Defaults:
     """A stand-in for Launch Services: which app each scheme goes to."""
 
@@ -519,11 +533,13 @@ class _Defaults:
 
 class ReleaseDefaultBrowserTests(SimpleTestCase):
     def _release(self, defaults: _Defaults, *, safari: bool = True) -> str | None:
+        clock = _Clock()
         return release_default_browser(
             default_id=defaults.read,
             set_default=defaults.switch,
             safari_present=lambda: safari,
-            sleep=lambda _seconds: None,
+            clock=clock.now,
+            sleep=clock.sleep,
         )
 
     def test_not_the_default_is_untouched_and_silent(self) -> None:
@@ -559,9 +575,11 @@ class ReleaseDefaultBrowserTests(SimpleTestCase):
     def test_it_waits_for_launch_services_to_record_the_switch(self) -> None:
         defaults = _Defaults(https=BUNDLE_ID)
         pauses: list[float] = []
+        clock = _Clock()
 
         def sleep(seconds: float) -> None:
             pauses.append(seconds)
+            clock.sleep(seconds)
             if len(pauses) == 2:  # it lands a moment after the call returns
                 defaults.schemes["https"] = "com.apple.Safari"
 
@@ -570,6 +588,7 @@ class ReleaseDefaultBrowserTests(SimpleTestCase):
             default_id=defaults.read,
             set_default=defaults.switch,
             safari_present=lambda: True,
+            clock=clock.now,
             sleep=sleep,
         )
         self.assertEqual(message, "switched the default web browser back to Safari")
@@ -579,12 +598,14 @@ class ReleaseDefaultBrowserTests(SimpleTestCase):
         defaults = _Defaults(https=BUNDLE_ID)
         defaults.accepts = False
         said: list[str] = []
+        clock = _Clock()
         release_default_browser(
             default_id=defaults.read,
             set_default=defaults.switch,
             safari_present=lambda: True,
             say=said.append,
-            sleep=lambda _seconds: None,
+            clock=clock.now,
+            sleep=clock.sleep,
         )
         self.assertEqual(len(said), 1)
         self.assertIn("confirm", said[0])
@@ -593,27 +614,66 @@ class ReleaseDefaultBrowserTests(SimpleTestCase):
     def test_it_stays_silent_when_the_switch_lands_at_once(self) -> None:
         defaults = _Defaults(https=BUNDLE_ID)
         said: list[str] = []
+        clock = _Clock()
         release_default_browser(
             default_id=defaults.read,
             set_default=defaults.switch,
             safari_present=lambda: True,
             say=said.append,
-            sleep=lambda _seconds: None,
+            clock=clock.now,
+            sleep=clock.sleep,
         )
         self.assertEqual(said, [])
 
     def test_it_waits_up_to_the_settle_time_for_the_prompt(self) -> None:
         defaults = _Defaults(https=BUNDLE_ID)
         defaults.accepts = False
-        pauses: list[float] = []
+        clock = _Clock()
         release_default_browser(
             default_id=defaults.read,
             set_default=defaults.switch,
             safari_present=lambda: True,
-            sleep=pauses.append,
+            clock=clock.now,
+            sleep=clock.sleep,
             settle_s=60.0,
         )
-        self.assertAlmostEqual(sum(pauses), 60.0)
+        self.assertAlmostEqual(clock.t, 60.0)
+
+    def test_slow_reads_cannot_stretch_the_wait(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID)
+        defaults.accepts = False
+        clock = _Clock()
+
+        def slow_read(scheme: str) -> str | None:
+            clock.t += 1.0  # every read of the default costs a second
+            return defaults.read(scheme)
+
+        release_default_browser(
+            default_id=slow_read,
+            set_default=defaults.switch,
+            safari_present=lambda: True,
+            clock=clock.now,
+            sleep=clock.sleep,
+            settle_s=60.0,
+        )
+        self.assertLess(clock.t, 70.0)
+
+    def test_a_failed_request_does_not_wait_or_promise_a_prompt(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID)
+        clock = _Clock()
+        said: list[str] = []
+        message = release_default_browser(
+            default_id=defaults.read,
+            set_default=lambda: False,
+            safari_present=lambda: True,
+            say=said.append,
+            clock=clock.now,
+            sleep=clock.sleep,
+        )
+        self.assertEqual(said, [])
+        self.assertEqual(clock.t, 0.0)
+        self.assertIn("request to switch it to Safari failed", message or "")
+        self.assertIn("System Settings", message or "")
 
     def test_the_html_association_is_left_alone(self) -> None:
         with mock.patch(

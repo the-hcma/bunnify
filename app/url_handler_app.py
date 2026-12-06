@@ -307,6 +307,7 @@ def release_default_browser(
     default_id: Callable[[str], str | None] | None = None,
     set_default: Callable[[], bool] | None = None,
     safari_present: Callable[[], bool] | None = None,
+    clock: Callable[[], float] | None = None,
     say: Callable[[str], None] | None = None,
     sleep: Callable[[float], None] | None = None,
     settle_s: float = DEFAULT_SWITCH_SETTLE_S,
@@ -338,21 +339,32 @@ def release_default_browser(
             "Bunnify Links is the default web browser and Safari was not found. "
             f"{MANUAL_DEFAULT_HINT}."
         )
-    (set_default or set_default_browser)()
+    requested = (set_default or set_default_browser)()
     pause = sleep or time.sleep
-    deadline = settle_s
-    if still_ours() and say is not None:
+    now = clock or time.monotonic
+    if requested and still_ours() and say is not None:
         say(
             "macOS asks you to confirm switching the default web browser to "
             f"Safari; waiting up to {settle_s:.0f} seconds for your answer"
         )
-    while still_ours() and deadline > 0:
-        pause(0.5)
-        deadline -= 0.5
+    # A failed call shows no prompt, so there is nothing to wait for. The
+    # wait is measured on the clock, not by counting sleeps, so slow reads of
+    # the default cannot stretch it.
+    end = now() + (settle_s if requested else 0.0)
+    while still_ours():
+        remaining = end - now()
+        if remaining <= 0:
+            break
+        pause(min(0.5, remaining))
     if still_ours():
+        cause = (
+            "macOS did not switch it to Safari"
+            if requested
+            else "the request to switch it to Safari failed"
+        )
         return (
-            "Bunnify Links is still the default web browser (macOS did not switch "
-            f"it to Safari). {MANUAL_DEFAULT_HINT}."
+            f"Bunnify Links is still the default web browser ({cause}). "
+            f"{MANUAL_DEFAULT_HINT}."
         )
     return "switched the default web browser back to Safari"
 

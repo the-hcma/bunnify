@@ -216,7 +216,7 @@ There is deliberately no fallback to the system default browser: the command is 
 
 `bunnify route` only runs when something calls it. On macOS, `spotty-bunny install` and `spotty-bunny upgrade` also build a small app, `~/Applications/Bunnify Links.app`, that claims `http` and `https` links and runs `bunnify route <url>` for each one. It is a stand-in because macOS picks the default browser by app bundle, and Spotty Bunny itself runs inside Homebrew's `Python.app`, which cannot be one. `spotty-bunny uninstall` removes it, and `spotty-bunny status` has a `link_handler:` line.
 
-macOS does not let a script change the default browser, so the last step is yours: **System Settings → Desktop & Dock → Default web browser → Bunnify Links**. After that, links clicked in other apps go through your `url_rules`.
+A script can ask macOS to change the default browser but cannot confirm it for you, so the last step is yours: **System Settings → Desktop & Dock → Default web browser → Bunnify Links**. After that, links clicked in other apps go through your `url_rules`.
 
 ```bash
 spotty-bunny links status      # installed? current? the default browser? can its bunnify route?
