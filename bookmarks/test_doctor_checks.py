@@ -124,6 +124,33 @@ class LinksChecksTests(SimpleTestCase):
         self.assertEqual(check.state, "FAIL")
         self.assertIn("sealed resource", check.detail)
 
+    def test_the_signature_reason_is_not_the_architecture_note(self) -> None:
+        app = _status().path  # a Path, so separators match on every platform
+
+        def run(argv):  # noqa: ANN001
+            if "--verify" in argv:
+                return 1, (
+                    f"{app}: invalid Info.plist (plist or signature have been "
+                    "modified)\nIn architecture: arm64"
+                )
+            return _run_ok(argv)
+
+        check = _by_id(self._checks(_status(), run=run))["links_signature"]
+        self.assertEqual(check.state, "FAIL")
+        self.assertEqual(
+            check.detail, "invalid Info.plist (plist or signature have been modified)"
+        )
+        self.assertEqual(check.fix, LINKS_INSTALL_FIX)
+
+    def test_a_signature_failure_with_no_reason_names_the_exit_code(self) -> None:
+        def run(argv):  # noqa: ANN001
+            if "--verify" in argv:
+                return 3, "In architecture: arm64\n\n"
+            return _run_ok(argv)
+
+        check = _by_id(self._checks(_status(), run=run))["links_signature"]
+        self.assertEqual(check.detail, "codesign exited 3")
+
     def test_a_route_that_cannot_resolve_fails_with_the_reason(self) -> None:
         def run(argv):  # noqa: ANN001
             if "route" in argv:
