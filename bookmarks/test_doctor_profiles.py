@@ -110,8 +110,18 @@ class ProfilesCheckTests(SimpleTestCase):
         check = profiles_check(uses, {"edge": _denied("edge")})
         self.assertEqual(check.state, "warn")
         self.assertIn("cannot verify", check.detail)
-        # An uninstalled browser has no facts at all: also unverified.
-        self.assertEqual(profiles_check(uses, {}).state, "warn")
+
+    def test_a_profile_pinned_to_an_uninstalled_browser_fails(self) -> None:
+        # Only installed browsers have facts, so a missing one is not installed:
+        # reinstalling the app cannot help and every matching link fails.
+        uses = [ProfileUse("chrome", "Work", "url_rules entry 1 (a/*)")]
+        check = profiles_check(uses, {"edge": _read("edge", {"Default": "Work"})})
+        self.assertEqual(check.state, "FAIL")
+        self.assertIn("Chrome is not installed", check.detail)
+        self.assertIn('"Work"', check.detail)
+        self.assertIn("url_rules entry 1 (a/*)", check.detail)
+        self.assertNotIn("unreadable", check.detail)
+        self.assertEqual(profiles_check(uses, {}).state, "FAIL")
 
 
 class CacheCheckTests(SimpleTestCase):

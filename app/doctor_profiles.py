@@ -143,9 +143,15 @@ def profiles_check(
     unverified: list[str] = []
     for use in uses:
         browser = facts.get(use.app)
-        known: Mapping[str, str] | None = None
-        if browser is not None:
-            known = browser.live if browser.live is not None else browser.cache
+        if browser is None:
+            # Only installed browsers have facts, so this one is not installed:
+            # every link the rule matches would fail with that message.
+            problems.append(
+                f'{_label(use.app)} is not installed, so profile "{use.name}" '
+                f"({use.source}) cannot be opened"
+            )
+            continue
+        known = browser.live if browser.live is not None else browser.cache
         if known is None:
             unverified.append(f'"{use.name}" ({use.source})')
             continue
@@ -169,8 +175,8 @@ def profiles_check(
             label,
             "FAIL",
             "; ".join(problems),
-            "fix the name in config.toml, or if the profile is new: "
-            + LINKS_REFRESH_FIX,
+            "fix the name in config.toml (or install the browser); if the "
+            "profile is new: " + LINKS_REFRESH_FIX,
         )
     if unverified:
         return Check(
