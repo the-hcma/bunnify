@@ -499,11 +499,10 @@ class StatusTests(_HomeCase):
 
 
 class _Clock:
-    """A fake monotonic clock that only moves when something sleeps or reads."""
+    """A fake monotonic clock that moves only when something sleeps or is advanced."""
 
-    def __init__(self, *, per_read: float = 0.0) -> None:
+    def __init__(self) -> None:
         self.t = 0.0
-        self.per_read = per_read
 
     def now(self) -> float:
         return self.t

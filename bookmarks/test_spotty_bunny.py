@@ -4742,6 +4742,22 @@ class SpottyBunnyLaunchTests(SimpleTestCase):
         self.assertIn('{"cancel:", "cancelOperation:"}', source)
         self.assertIn("tap Escape → dismiss", source)
 
+    def test_menu_uninstall_runs_off_the_main_thread_and_always_quits(self) -> None:
+        source = (
+            Path(__file__).resolve().parents[1] / "app" / "spotty_bunny_app.py"
+        ).read_text(encoding="utf-8")
+        # Handing the default browser back can wait on macOS's own prompt, so
+        # the uninstall is submitted to the IO thread, not run in the action.
+        action = source.split("def uninstallSpottyBunny_")[1].split("def _perform")[0]
+        self.assertIn(
+            "self._io.submit(self._perform_uninstall, self._uninstall_ready)", action
+        )
+        self.assertNotIn("uninstall_agent(", action)
+        ready = source.split("def _uninstall_ready")[1].split("def _upgrade_ready")[0]
+        # A failed uninstall is logged and the app still quits (as before).
+        self.assertLess(ready.index("uninstall failed"), ready.index("quit_ns_app"))
+        self.assertNotIn("return", ready)
+
     def test_search_panel_has_no_title_bar_label(self) -> None:
         source = (
             Path(__file__).resolve().parents[1] / "app" / "spotty_bunny_app.py"
