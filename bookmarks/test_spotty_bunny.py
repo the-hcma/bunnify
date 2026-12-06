@@ -18,6 +18,7 @@ from click.testing import CliRunner
 from django.test import SimpleTestCase
 
 from app.coherence import ServerSkew
+from app.server_agent import ServerOrigin
 from app.spotty_bunny_about_info import AboutRuntimeInfo
 from app.spotty_bunny_agent import TCC_PERMISSIONS, TccStatus
 from app.spotty_bunny_cli import (
@@ -553,6 +554,77 @@ class SpottyBunnyAboutInfoTests(SimpleTestCase):
             )
             self.assertEqual(info.server_url, "http://127.0.0.1:9000")
 
+    def test_server_origin_must_match_the_checked_servers_port(self) -> None:
+        from unittest.mock import patch
+
+        from app.server_agent import ServerOrigin
+        from app.spotty_bunny_about_info import _server_origin
+
+        origin = ServerOrigin(
+            "checkout", "/s/b/scripts/bunnify-server", "/p", "/s/b", 8000
+        )
+        for url, expected in (
+            ("http://127.0.0.1:8000", origin),
+            ("http://127.0.0.1:8765", None),
+            ("http://localhost", None),
+            ("http://127.0.0.1:99999", None),
+        ):
+            with (
+                self.subTest(url=url),
+                patch(
+                    "app.spotty_bunny_about_info._server_agent_installed",
+                    return_value=True,
+                ),
+                patch("app.server_agent.describe_server_origin", return_value=origin),
+                patch("app.server_agent._port_served_by_pid_dir", return_value=True),
+            ):
+                self.assertEqual(_server_origin(url), expected)
+        with patch(
+            "app.spotty_bunny_about_info._server_agent_installed", return_value=False
+        ):
+            self.assertIsNone(_server_origin("http://127.0.0.1:8000"))
+
+    def test_server_origin_is_collected_only_for_a_local_server(self) -> None:
+        from unittest.mock import patch
+
+        from app.client import HealthStatus
+        from app.server_agent import ServerOrigin
+        from app.spotty_bunny_about_info import load_about_runtime_info
+
+        origin = ServerOrigin("pipx", "/p/bunnify-server", "/p")
+        for mode, base_url, expected in (
+            ("local", "http://127.0.0.1:8000", origin),
+            ("remote", "https://bunnify.example.com", None),
+        ):
+            with self.subTest(mode=mode), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bookmarks = root / "bookmarks.json"
+                bookmarks.write_text("{}", encoding="utf-8")
+                env = {
+                    "BUNNIFY_BASE_URL": base_url,
+                    "BUNNIFY_BOOKMARKS": str(bookmarks),
+                    "BUNNIFY_MODE": mode,
+                    "XDG_CONFIG_HOME": str(root / "cfg"),
+                }
+                with (
+                    patch(
+                        "app.spotty_bunny_about_info.fetch_health",
+                        return_value=HealthStatus(ok=False),
+                    ),
+                    patch(
+                        "app.spotty_bunny_about_info._server_origin",
+                        return_value=origin,
+                    ),
+                    patch(
+                        "app.spotty_bunny_about_info.spotty_self_stale",
+                        return_value=False,
+                    ),
+                ):
+                    info = load_about_runtime_info(
+                        environ=env, origin_url_for=lambda _workdir: None
+                    )
+                self.assertEqual(info.server_origin, expected)
+
     def test_load_about_runtime_info_marks_server_skew(self) -> None:
         from unittest.mock import patch
 
@@ -883,6 +955,134 @@ class SpottyBunnyAboutInfoTests(SimpleTestCase):
             "Server build 0.9.0 (oldoldoldold) (local) differs from this install's "
             "0.10.0 (newnewnewnew). Run: bunnify-server upgrade",
         )
+
+    def test_server_skew_message_for_a_checkout_does_not_suggest_a_futile_upgrade(
+        self,
+    ) -> None:
+        from app.server_agent import ServerOrigin
+        from app.spotty_bunny_about_info import server_skew_message
+
+        origin = ServerOrigin(
+            "checkout", "/src/bunnify/scripts/bunnify-server", "/p", "/src/bunnify"
+        )
+        message = server_skew_message(
+            _about_runtime(
+                server_agent_installed=True,
+                server_mode="local",
+                server_skew="server_behind",
+                server_origin=origin,
+            )
+        )
+        assert message is not None
+        self.assertIn("source checkout (/src/bunnify)", message)
+        self.assertIn("update that checkout", message)
+        self.assertNotIn("Run: bunnify-server upgrade", message)
+
+    def test_server_skew_message_for_a_pipx_server_keeps_the_upgrade_hint(
+        self,
+    ) -> None:
+        from app.server_agent import ServerOrigin
+        from app.spotty_bunny_about_info import server_skew_message
+
+        message = server_skew_message(
+            _about_runtime(
+                server_agent_installed=True,
+                server_mode="local",
+                server_skew="server_behind",
+                server_origin=ServerOrigin("pipx", "/p/bunnify-server", "/p"),
+            )
+        )
+        assert message is not None
+        self.assertIn("Run: bunnify-server upgrade", message)
+
+    def test_about_details_say_where_the_server_runs_from(self) -> None:
+        from app.server_agent import ServerOrigin
+        from app.spotty_bunny_about_info import about_details_text_and_links
+
+        origin = ServerOrigin(
+            "checkout", "/src/b/scripts/bunnify-server", "/p", "/src/b"
+        )
+        text, _links = about_details_text_and_links(
+            _about_runtime(server_mode="local", server_origin=origin)
+        )
+        self.assertIn("Server runs from: source checkout /src/b", text)
+        plain, _ = about_details_text_and_links(_about_runtime(server_mode="local"))
+        self.assertNotIn("Server runs from", plain)
+
+    def test_diagnostics_text_reports_the_facts_and_the_warning(self) -> None:
+        from app.server_agent import ServerOrigin
+        from app.spotty_bunny_about_info import diagnostics_text
+
+        origin = ServerOrigin(
+            "checkout", "/src/b/scripts/bunnify-server", "/Lib/x.plist", "/src/b"
+        )
+        text = diagnostics_text(
+            _about_runtime(
+                server_agent_installed=True,
+                server_mode="local",
+                server_skew="server_behind",
+                server_origin=origin,
+            ),
+            package_version="1.4.0",
+            commit="abc123",
+        )
+        for expected in (
+            "This CLI: 1.4.0 (abc123)",
+            "Running overlay build: not reported here",
+            "Server build: 0.9.0 (oldoldoldold)",
+            "Server vs this install: server_behind",
+            "Server origin kind: checkout",
+            "Server program: /src/b/scripts/bunnify-server",
+            "Server LaunchAgent plist: /Lib/x.plist",
+            "Server LaunchAgent port: 8000",
+            "Server program pinned: no",
+            "Warning: ",
+        ):
+            self.assertIn(expected, text)
+        self.assertTrue(text.endswith("\n"))
+
+    def test_unknown_command_message_lists_diagnostics(self) -> None:
+        from app.spotty_bunny_agent import UNKNOWN_COMMAND_MESSAGE
+
+        self.assertIn("diagnostics", UNKNOWN_COMMAND_MESSAGE)
+
+    def test_diagnostics_subcommand_rejects_arguments_before_collecting(self) -> None:
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest.mock import patch
+
+        from app.spotty_bunny_cli import main
+
+        for argv in (["diagnostics", "--invalid"], ["diagnostics", "--help"]):
+            with (
+                self.subTest(argv=argv),
+                patch("app.spotty_bunny_about_info.load_about_runtime_info") as load,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                main(argv)
+            load.assert_not_called()
+            self.assertEqual(caught.exception.code, 0 if "--help" in argv else 2)
+
+    def test_diagnostics_subcommand_prints_the_report(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from app.spotty_bunny_cli import main
+
+        buffer = io.StringIO()
+        with (
+            patch(
+                "app.spotty_bunny_about_info.load_about_runtime_info",
+                return_value=_about_runtime(server_mode="local"),
+            ),
+            redirect_stdout(buffer),
+        ):
+            code = main(["diagnostics"])
+        self.assertEqual(code, 0)
+        self.assertIn("Spotty Bunny diagnostics", buffer.getvalue())
 
     def test_server_skew_message_none_when_aligned(self) -> None:
         from app.spotty_bunny_about_info import server_skew_message
@@ -6040,6 +6240,7 @@ def _about_runtime(
     server_agent_installed: bool = False,
     server_mode: Literal["local", "remote"],
     server_skew: ServerSkew = "match",
+    server_origin: ServerOrigin | None = None,
 ) -> AboutRuntimeInfo:
     return AboutRuntimeInfo(
         bookmarks_display="~/.config/bunnify/bookmarks.json",
@@ -6054,6 +6255,7 @@ def _about_runtime(
         server_mode=server_mode,
         server_skew=server_skew,
         server_url="http://127.0.0.1:8000",
+        server_origin=server_origin,
     )
 
 

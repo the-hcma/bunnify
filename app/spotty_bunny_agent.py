@@ -129,7 +129,8 @@ TCC_PROBE_POLL_S = 0.1
 TCC_PROBE_TIMEOUT_S = 15
 UNKNOWN_COMMAND_MESSAGE = (
     f"{COMMAND_NAME}: unknown command '{{command}}'. "
-    "Use doctor, hotkey, install, links, uninstall, status, or upgrade; "
+    "Use diagnostics, doctor, hotkey, install, links, uninstall, status, or "
+    "upgrade; "
     "or run with no subcommand for the foreground overlay."
 )
 

@@ -9,7 +9,7 @@ import time
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import click
 from prompt_toolkit.enums import EditingMode
@@ -97,6 +97,9 @@ from app.version import (
 )
 
 BUILD_INFO = build_info()
+
+if TYPE_CHECKING:
+    from app.server_agent import ServerOrigin
 
 
 def ensure_ready_base_url(
@@ -1023,6 +1026,15 @@ def _ensure_spotty_after_setup(
         )
 
 
+def _local_server_origin(base_url: str) -> ServerOrigin | None:
+    """Where the macOS LaunchAgent runs the server at *base_url* from, if it does."""
+    if sys.platform != "darwin":
+        return None
+    from app.server_agent import server_origin_for_url
+
+    return server_origin_for_url(base_url)
+
+
 def _report_post_upgrade_coherence(
     *,
     print_fn: Callable[[str], None],
@@ -1113,6 +1125,9 @@ def _report_post_upgrade_coherence(
                 f"this CLI is {local_label}."
             )
         )
+        origin = _local_server_origin(base_url)
+        if origin is not None:
+            print_fn(theme.dim(f"The server runs from: {origin.describe()}"))
         # The upgraded build's commit time isn't known here, so ordering is
         # version-level only: never suggest an upgrade unless server is older.
         if (
@@ -1124,7 +1139,9 @@ def _report_post_upgrade_coherence(
             )
             == "server_behind"
         ):
-            print_fn(theme.dim("Run: bunnify-server upgrade"))
+            from app.server_agent import server_upgrade_hint
+
+            print_fn(theme.dim(server_upgrade_hint(origin)))
     if sys.platform != "darwin":
         return
     if refresh_launch_agents is not True:
