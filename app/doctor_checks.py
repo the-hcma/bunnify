@@ -87,12 +87,15 @@ def links_checks(
     run: RunFn | None = None,
     status: HandlerStatus | None = None,
     http_default_id: Callable[[], str | None] | None = None,
+    profile_count: Callable[[], int | None] | None = None,
 ) -> list[Check]:
     """Diagnose the Bunnify Links app: installed, runnable, signed, in use, routing.
 
     The app is optional, so "not installed" is ``n/a``, not a failure. Every
     other check is about a link click that would silently go nowhere. *status*
-    is a ready :class:`~app.url_handler_app.HandlerStatus` (a test seam).
+    is a ready :class:`~app.url_handler_app.HandlerStatus` (a test seam), and
+    *profile_count* returns how many browser profiles there are (``None`` when
+    that cannot be told).
     """
     from app.url_handler_app import HANDLER_VERSION, handler_status
     from app.url_handler_app import probe_run as default_run
@@ -112,12 +115,13 @@ def links_checks(
                     LINKS_INSTALL_FIX,
                 )
             ]
+        count = (profile_count or (lambda: _browser_profile_count(home)))()
         return [
             Check(
                 "links_app",
                 "Bunnify Links app",
                 "n/a",
-                "not installed (optional)",
+                _not_installed_detail(count),
                 LINKS_INSTALL_FIX,
             )
         ]
@@ -174,6 +178,41 @@ def links_checks(
     checks.append(_default_browser_check(handler.is_default, http_default_id))
     checks.append(_log_check(log_path or _links_log_path(home)))
     return checks
+
+
+def _not_installed_detail(profile_count: int | None) -> str:
+    """ "Not installed", plus an offer when it would clearly help.
+
+    With several browser profiles the app is what sends each clicked link to
+    the right one, so the passive note becomes an offer. The state stays
+    ``n/a`` (the app is optional): the offer never changes the verdict or the
+    exit code. An unknown count (profiles unreadable) offers nothing.
+    """
+    if profile_count is None or profile_count < 2:
+        return "not installed (optional)"
+    return (
+        f"not installed (optional). {profile_count} browser profiles found: "
+        "Bunnify Links is the default-browser router that opens each clicked "
+        f"link in the right one, using url_rules. Install it with: {LINKS_INSTALL_FIX}"
+    )
+
+
+def _browser_profile_count(home: Path | None) -> int | None:
+    """How many Edge/Chrome profiles exist, or ``None`` when that is unknown.
+
+    This is the same profile list profile-pinned shortcuts use. A browser whose
+    profiles cannot be read (for example no Full Disk Access) makes a total of
+    one or none unknown rather than small; a total above one is certain.
+    """
+    from app.browser_launch import BrowserLaunchError, installed_browser_profiles
+
+    errors: list[BrowserLaunchError] = []
+    try:
+        found = installed_browser_profiles(home=home, on_error=errors.append)
+    except BrowserLaunchError:
+        return None
+    total = sum(len(profiles) for profiles in found.values())
+    return total if total > 1 or not errors else None
 
 
 def _default_browser_check(
