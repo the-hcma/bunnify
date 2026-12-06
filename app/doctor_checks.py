@@ -9,7 +9,9 @@ server.
 
 from __future__ import annotations
 
+import os
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,8 +26,12 @@ CheckState = Literal["ok", "warn", "FAIL", "skip", "n/a"]
 
 LINKS_INSTALL_FIX = "bunnify spotty-bunny links install"
 LINKS_LOG_NAME = "bunnify-links.log"
-LINKS_LOG_TAIL_LINES = 20
-LINKS_ROUTE_PROBE_URL = "https://example.com/"
+LINKS_ROUTE_PROBE_HOSTS = (
+    "bunnify-doctor-probe.invalid",
+    "bunnify-doctor-probe.example.test",
+)
+LINKS_ROUTE_PROBE_URL = f"https://{LINKS_ROUTE_PROBE_HOSTS[0]}/"
+LINKS_LOG_RECENT_S = 7 * 24 * 60 * 60
 CODESIGN = "/usr/bin/codesign"
 ENV_TOOL = "/usr/bin/env"
 
@@ -79,6 +85,7 @@ def links_checks(
     log_path: Path | None = None,
     run: RunFn | None = None,
     status: HandlerStatus | None = None,
+    http_default_id: Callable[[], str | None] | None = None,
 ) -> list[Check]:
     """Diagnose the Bunnify Links app: installed, runnable, signed, in use, routing.
 
@@ -92,6 +99,18 @@ def links_checks(
     runner = run or default_run
     handler = status if status is not None else handler_status(home=home, run=runner)
     if not handler.installed:
+        if handler.path.exists():
+            # Something is there, but its metadata is missing or unreadable:
+            # that is a broken install, not an optional absence.
+            return [
+                Check(
+                    "links_app",
+                    "Bunnify Links app",
+                    "FAIL",
+                    f"{handler.path} exists but its Info.plist cannot be read",
+                    LINKS_INSTALL_FIX,
+                )
+            ]
         return [
             Check(
                 "links_app",
@@ -150,28 +169,48 @@ def links_checks(
             )
         )
         checks.append(_route_check(handler.bunnify, runner, handler.route_env))
-    if handler.is_default:
-        checks.append(
-            Check(
-                "links_default_browser",
-                "default web browser",
-                "ok",
-                "Bunnify Links handles http and https",
-            )
-        )
-    else:
-        checks.append(
-            Check(
-                "links_default_browser",
-                "default web browser",
-                "warn",
-                "Bunnify Links is not the default, so clicked links skip url_rules",
-                "System Settings > Desktop & Dock > Default web browser > "
-                "Bunnify Links",
-            )
-        )
+    checks.append(_default_browser_check(handler.is_default, http_default_id))
     checks.append(_log_check(log_path or _links_log_path(home)))
     return checks
+
+
+def _default_browser_check(
+    https_default: bool, http_default_id: Callable[[], str | None] | None
+) -> Check:
+    """Both ``http`` and ``https`` must go to Bunnify Links, or some links skip it."""
+    from app.browser_launch import detect_default_browser_id
+    from app.url_handler_app import BUNDLE_ID
+
+    http_id = (
+        http_default_id()
+        if http_default_id is not None
+        else detect_default_browser_id(scheme="http")
+    )
+    http_default = bool(http_id) and str(http_id).lower() == BUNDLE_ID
+    if https_default and http_default:
+        return Check(
+            "links_default_browser",
+            "default web browser",
+            "ok",
+            "Bunnify Links handles http and https",
+        )
+    fix = "System Settings > Desktop & Dock > Default web browser > Bunnify Links"
+    if https_default:
+        return Check(
+            "links_default_browser",
+            "default web browser",
+            "warn",
+            f"https goes to Bunnify Links but http goes to {http_id or 'another app'}, "
+            "so http links skip url_rules",
+            fix,
+        )
+    return Check(
+        "links_default_browser",
+        "default web browser",
+        "warn",
+        "Bunnify Links is not the default, so clicked links skip url_rules",
+        fix,
+    )
 
 
 def _signature_check(app: Path, run: RunFn) -> Check:
@@ -214,7 +253,8 @@ def _route_check(
             if var not in env:
                 prefix += ["-u", var]
         prefix += [f"{key}={value}" for key, value in env.items()]
-    code, output = run([*prefix, bunnify, "route", "--dry-run", LINKS_ROUTE_PROBE_URL])
+    probe_url = _unmatched_probe_url(env)
+    code, output = run([*prefix, bunnify, "route", "--dry-run", probe_url])
     detail = output.splitlines()[-1] if output else ""
     note = "" if env is not None else " (probed in this shell's environment)"
     if code == 0:
@@ -228,19 +268,61 @@ def _route_check(
     )
 
 
-def _log_check(log_path: Path) -> Check:
+def _unmatched_probe_url(env: Mapping[str, str] | None) -> str:
+    """A link no ``url_rules`` entry matches, so the probe exercises the fallback.
+
+    A probe a rule matches would pass even with ``default_browser`` unset, while
+    every other link fails. The rules are read with the app's recorded
+    environment. When a catch-all rule matches every candidate there is no
+    unmatched link, so the fallback is not needed and any probe will do.
+    """
+    from app.browser_launch import BrowserLaunchError
+    from app.url_handler_app import ROUTE_ENV_VARS
+    from app.url_router import load_url_rules, match_url_rule
+
+    environ: dict[str, str] | None = None
+    if env is not None:
+        environ = {k: v for k, v in os.environ.items() if k not in ROUTE_ENV_VARS}
+        environ.update(env)
     try:
+        rules = load_url_rules(environ=environ)
+        for host in LINKS_ROUTE_PROBE_HOSTS:
+            url = f"https://{host}/"
+            if match_url_rule(rules, url) is None:
+                return url
+    except BrowserLaunchError, ValueError, OSError:
+        pass
+    return LINKS_ROUTE_PROBE_URL
+
+
+def _log_check(log_path: Path) -> Check:
+    """The app writes this log only when a click fails, so any record is a failure.
+
+    Records have no timestamps, so a recent file is what makes them recent: an
+    old one is reported as history, not as a warning.
+    """
+    label = "recent failures in the app log"
+    try:
+        stat = log_path.stat()
         lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return Check("links_log", "recent errors in the app log", "ok", "no log yet")
-    errors = [line for line in lines[-LINKS_LOG_TAIL_LINES:] if "error" in line.lower()]
-    if not errors:
-        return Check("links_log", "recent errors in the app log", "ok", "none")
+        return Check("links_log", label, "ok", "no log yet")
+    records = [line for line in lines if line.strip()]
+    if not records:
+        return Check("links_log", label, "ok", "none")
+    age = time.time() - stat.st_mtime
+    if age > LINKS_LOG_RECENT_S:
+        return Check(
+            "links_log",
+            label,
+            "ok",
+            f"none in the last {LINKS_LOG_RECENT_S // 86400} days",
+        )
     return Check(
         "links_log",
-        "recent errors in the app log",
+        label,
         "warn",
-        errors[-1].strip(),
+        records[-1].strip(),
         f"read {log_path}",
     )
 

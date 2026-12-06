@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -10,14 +12,17 @@ from django.test import SimpleTestCase
 
 from app.doctor_checks import (
     LINKS_INSTALL_FIX,
+    LINKS_ROUTE_PROBE_URL,
     Check,
+    _log_check,
+    _unmatched_probe_url,
     links_checks,
     overall_ok,
     render_checks,
     run_links_checks,
 )
 from app.theme import Theme
-from app.url_handler_app import HandlerStatus
+from app.url_handler_app import BUNDLE_ID, HandlerStatus
 
 
 def _status(**overrides: object) -> HandlerStatus:
@@ -44,12 +49,26 @@ def _by_id(checks: list[Check]) -> dict[str, Check]:
 
 
 class LinksChecksTests(SimpleTestCase):
-    def _checks(self, status: HandlerStatus, run=_run_ok, log: str | None = None):  # noqa: ANN001
+    def _checks(
+        self,
+        status: HandlerStatus,
+        run=_run_ok,  # noqa: ANN001
+        log: str | None = None,
+        http_default: str | None = BUNDLE_ID,
+        rules: list | None = None,
+    ):
         with TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "bunnify-links.log"
             if log is not None:
                 log_path.write_text(log, encoding="utf-8")
-            return links_checks(status=status, run=run, log_path=log_path)
+            # Never read the developer's real url_rules.
+            with patch("app.url_router.load_url_rules", return_value=rules or []):
+                return links_checks(
+                    status=status,
+                    run=run,
+                    log_path=log_path,
+                    http_default_id=lambda: http_default,
+                )
 
     def test_not_installed_is_not_applicable_and_not_a_failure(self) -> None:
         checks = self._checks(_status(installed=False))
@@ -118,7 +137,7 @@ class LinksChecksTests(SimpleTestCase):
                 "/home/me/.local/bin/bunnify",
                 "route",
                 "--dry-run",
-                "https://example.com/",
+                "https://bunnify-doctor-probe.invalid/",
             ],
             seen,
         )
@@ -148,7 +167,7 @@ class LinksChecksTests(SimpleTestCase):
                 "/home/me/.local/bin/bunnify",
                 "route",
                 "--dry-run",
-                "https://example.com/",
+                "https://bunnify-doctor-probe.invalid/",
             ],
         )
 
@@ -165,17 +184,95 @@ class LinksChecksTests(SimpleTestCase):
         self.assertEqual(by_id["links_version"].state, "warn")
         self.assertTrue(overall_ok(checks))
 
-    def test_recent_log_errors_warn_and_old_ones_do_not(self) -> None:
-        recent = self._checks(_status(), log="fine\nopen failed: ERROR no browser\n")
-        self.assertEqual(_by_id(recent)["links_log"].state, "warn")
-        self.assertIn("ERROR no browser", _by_id(recent)["links_log"].detail)
-        old = "ERROR long ago\n" + "ok\n" * 30
-        self.assertEqual(
-            _by_id(self._checks(_status(), log=old))["links_log"].state, "ok"
+    def test_any_recent_log_record_is_a_failure_warning(self) -> None:
+        # The app writes the log only from its error handler, and a failure
+        # message need not contain the word "error".
+        checks = self._checks(
+            _status(), log="/bin/sh: /gone/bunnify: No such file or directory\n"
         )
+        check = _by_id(checks)["links_log"]
+        self.assertEqual(check.state, "warn")
+        self.assertIn("No such file or directory", check.detail)
+
+    def test_an_empty_or_missing_log_is_fine(self) -> None:
         self.assertEqual(
-            _by_id(self._checks(_status(), log=None))["links_log"].state, "ok"
+            _by_id(self._checks(_status(), log=""))["links_log"].state, "ok"
         )
+        missing = _by_id(self._checks(_status(), log=None))["links_log"]
+        self.assertEqual((missing.state, missing.detail), ("ok", "no log yet"))
+
+    def test_an_old_log_is_history_not_a_warning(self) -> None:
+        with TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "bunnify-links.log"
+            log_path.write_text("some old failure\n", encoding="utf-8")
+            long_ago = time.time() - 30 * 24 * 60 * 60
+            os.utime(log_path, (long_ago, long_ago))
+            check = _log_check(log_path)
+        self.assertEqual(check.state, "ok")
+        self.assertIn("none in the last 7 days", check.detail)
+
+    def test_a_broken_bundle_is_a_failure_not_an_absence(self) -> None:
+        with TemporaryDirectory() as tmp:
+            app = Path(tmp) / "Bunnify Links.app"
+            app.mkdir()
+            checks = self._checks(_status(installed=False, path=app))
+        self.assertEqual([c.id for c in checks], ["links_app"])
+        self.assertEqual(checks[0].state, "FAIL")
+        self.assertIn("Info.plist cannot be read", checks[0].detail)
+        self.assertFalse(overall_ok(checks))
+
+    def test_http_must_go_to_bunnify_links_too(self) -> None:
+        check = _by_id(self._checks(_status(), http_default="com.apple.safari"))[
+            "links_default_browser"
+        ]
+        self.assertEqual(check.state, "warn")
+        self.assertIn("http goes to com.apple.safari", check.detail)
+        neither = _by_id(self._checks(_status(is_default=False), http_default=None))[
+            "links_default_browser"
+        ]
+        self.assertEqual(neither.state, "warn")
+
+
+class UnmatchedProbeTests(SimpleTestCase):
+    def _url(self, rules, env=None):  # noqa: ANN001
+        with patch("app.url_router.load_url_rules", return_value=rules) as load:
+            return _unmatched_probe_url(env), load
+
+    def _rule(self, match: str):
+        from app.browsers import BrowserSpec
+        from app.url_router import UrlRule
+
+        return UrlRule(match=match, spec=BrowserSpec(app="edge"))
+
+    def test_with_no_rules_the_first_host_is_used(self) -> None:
+        url, _load = self._url([])
+        self.assertEqual(url, "https://bunnify-doctor-probe.invalid/")
+
+    def test_a_host_a_rule_matches_is_skipped(self) -> None:
+        url, _load = self._url([self._rule("bunnify-doctor-probe.invalid/*")])
+        self.assertEqual(url, "https://bunnify-doctor-probe.example.test/")
+
+    def test_a_catch_all_rule_leaves_no_unmatched_link(self) -> None:
+        url, _load = self._url([self._rule("*")])
+        self.assertEqual(url, LINKS_ROUTE_PROBE_URL)
+
+    def test_unreadable_rules_fall_back_to_the_default_probe(self) -> None:
+        from app.browser_launch import BrowserLaunchError
+
+        with patch(
+            "app.url_router.load_url_rules", side_effect=BrowserLaunchError("x")
+        ):
+            self.assertEqual(_unmatched_probe_url(None), LINKS_ROUTE_PROBE_URL)
+
+    def test_rules_are_read_with_the_apps_recorded_environment(self) -> None:
+        with patch.dict(
+            "os.environ", {"XDG_CONFIG_HOME": "/shell", "HOME_KEEP": "1"}, clear=False
+        ):
+            _url, load = self._url([], env={"BUNNIFY_HOST": "box"})
+        environ = load.call_args.kwargs["environ"]
+        self.assertEqual(environ["BUNNIFY_HOST"], "box")
+        self.assertNotIn("XDG_CONFIG_HOME", environ)
+        self.assertEqual(environ["HOME_KEEP"], "1")
 
 
 class RenderChecksTests(SimpleTestCase):
