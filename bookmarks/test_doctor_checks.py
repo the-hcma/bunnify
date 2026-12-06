@@ -15,6 +15,7 @@ from app.doctor_checks import (
     LINKS_INSTALL_FIX,
     LINKS_ROUTE_PROBE_URL,
     Check,
+    _browser_profile_count,
     _fallback_check,
     _log_check,
     _unmatched_probe_url,
@@ -59,6 +60,7 @@ class LinksChecksTests(SimpleTestCase):
         http_default: str | None = BUNDLE_ID,
         rules: list | None = None,
         has_default: bool = True,
+        profile_count=lambda: None,  # noqa: ANN001 - never read the real browsers
     ):
         with TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "bunnify-links.log"
@@ -76,6 +78,7 @@ class LinksChecksTests(SimpleTestCase):
                     run=run,
                     log_path=log_path,
                     http_default_id=lambda: http_default,
+                    profile_count=profile_count,
                 )
 
     def test_not_installed_is_not_applicable_and_not_a_failure(self) -> None:
@@ -104,6 +107,48 @@ class LinksChecksTests(SimpleTestCase):
             ],
         )
         self.assertTrue(overall_ok(checks))
+
+    def test_several_profiles_turn_the_absent_note_into_an_offer(self) -> None:
+        checks = self._checks(_status(installed=False), profile_count=lambda: 3)
+        self.assertEqual([c.id for c in checks], ["links_app"])
+        self.assertEqual(checks[0].state, "n/a")
+        self.assertIn("3 browser profiles found", checks[0].detail)
+        self.assertIn("url_rules", checks[0].detail)
+        self.assertIn(LINKS_INSTALL_FIX, checks[0].detail)
+        # An offer is advice: it changes neither the verdict nor the exit code.
+        self.assertTrue(overall_ok(checks))
+        lines: list[str] = []
+        render_checks(checks, print_fn=lines.append, theme=Theme(enabled=False))
+        self.assertEqual(lines[-1], "Overall: ok")
+
+    def test_no_offer_with_one_profile_none_or_an_unknown_count(self) -> None:
+        for count in (0, 1, None):
+            with self.subTest(count=count):
+                checks = self._checks(
+                    _status(installed=False), profile_count=lambda count=count: count
+                )
+                self.assertEqual(checks[0].detail, "not installed (optional)")
+
+    def test_an_installed_app_is_unchanged_by_the_profile_count(self) -> None:
+        plain = self._checks(_status())
+        many = self._checks(_status(), profile_count=lambda: 5)
+        self.assertEqual(plain, many)
+
+    def test_a_broken_bundle_is_not_offered_an_install(self) -> None:
+        with TemporaryDirectory() as tmp:
+            app = Path(tmp) / "Bunnify Links.app"
+            app.mkdir()
+            checks = self._checks(
+                _status(installed=False, path=app), profile_count=lambda: 4
+            )
+        self.assertEqual(checks[0].state, "FAIL")
+        self.assertNotIn("browser profiles found", checks[0].detail)
+
+    def test_an_unreadable_count_is_never_read_for_an_installed_app(self) -> None:
+        def boom() -> int:
+            raise AssertionError("the profile list must not be read")
+
+        self._checks(_status(), profile_count=boom)
 
     def test_an_unusable_bunnify_fails_and_skips_the_route_check(self) -> None:
         checks = _by_id(
@@ -355,6 +400,50 @@ class FallbackCheckTests(SimpleTestCase):
             _fallback_check({"BUNNIFY_HOST": "box"})
         self.assertEqual(rules.call_args.kwargs["environ"]["BUNNIFY_HOST"], "box")
         self.assertEqual(default.call_args.kwargs["environ"]["BUNNIFY_HOST"], "box")
+
+
+class BrowserProfileCountTests(SimpleTestCase):
+    def _count(self, found, errors=(), raises=None):  # noqa: ANN001
+        def fake(*, home=None, on_error=None):  # noqa: ANN001
+            if raises is not None:
+                raise raises
+            for error in errors:
+                if on_error is not None:
+                    on_error(error)
+            return found
+
+        with patch("app.browser_launch.installed_browser_profiles", fake):
+            return _browser_profile_count(None)
+
+    def _profiles(self, n: int) -> list[object]:
+        return [object() for _ in range(n)]
+
+    def test_profiles_are_counted_across_browsers(self) -> None:
+        found = {"edge": self._profiles(2), "chrome": self._profiles(1)}
+        self.assertEqual(self._count(found), 3)
+
+    def test_a_small_total_is_exact_when_nothing_failed(self) -> None:
+        self.assertEqual(self._count({"edge": self._profiles(1)}), 1)
+        self.assertEqual(self._count({}), 0)
+
+    def test_a_small_total_is_unknown_when_a_browser_could_not_be_read(self) -> None:
+        from app.browser_launch import BrowserLaunchError
+
+        err = BrowserLaunchError("denied")
+        self.assertIsNone(self._count({"edge": self._profiles(1)}, errors=[err]))
+        self.assertIsNone(self._count({}, errors=[err]))
+
+    def test_a_total_above_one_is_certain_even_with_a_failed_browser(self) -> None:
+        from app.browser_launch import BrowserLaunchError
+
+        found = {"edge": self._profiles(2)}
+        err = BrowserLaunchError("chrome denied")
+        self.assertEqual(self._count(found, errors=[err]), 2)
+
+    def test_no_readable_browser_at_all_is_unknown(self) -> None:
+        from app.browser_launch import BrowserLaunchError
+
+        self.assertIsNone(self._count({}, raises=BrowserLaunchError("denied")))
 
 
 class UnmatchedProbeTests(SimpleTestCase):
