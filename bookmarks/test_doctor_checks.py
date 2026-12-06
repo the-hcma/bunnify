@@ -71,6 +71,7 @@ class LinksChecksTests(SimpleTestCase):
         rules: list | None = None,
         has_default: bool = True,
         profile_count=lambda: None,  # noqa: ANN001 - never read the real browsers
+        profile_facts=lambda: {},  # noqa: ANN001
     ):
         with TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "bunnify-links.log"
@@ -89,6 +90,8 @@ class LinksChecksTests(SimpleTestCase):
                     log_path=log_path,
                     http_default_id=lambda: http_default,
                     profile_count=profile_count,
+                    profile_facts=profile_facts,
+                    current_env={},  # never this shell's real overrides
                 )
 
     def test_not_installed_is_not_applicable_and_not_a_failure(self) -> None:
@@ -101,7 +104,7 @@ class LinksChecksTests(SimpleTestCase):
         self.assertTrue(overall_ok(checks))
 
     def test_a_healthy_install_passes_every_check(self) -> None:
-        checks = self._checks(_status())
+        checks = self._checks(_status(route_env={}))
         self.assertEqual({c.state for c in checks}, {"ok"})
         self.assertEqual(
             [c.id for c in checks],
@@ -112,6 +115,10 @@ class LinksChecksTests(SimpleTestCase):
                 "links_bunnify",
                 "links_route",
                 "links_fallback",
+                "links_profiles",
+                "links_profile_cache",
+                "links_env",
+                "links_profile_access",
                 "links_default_browser",
                 "links_log",
             ],
@@ -437,6 +444,160 @@ class FallbackCheckTests(SimpleTestCase):
             _fallback_check({"BUNNIFY_HOST": "box"})
         self.assertEqual(rules.call_args.kwargs["environ"]["BUNNIFY_HOST"], "box")
         self.assertEqual(default.call_args.kwargs["environ"]["BUNNIFY_HOST"], "box")
+
+
+class UnreadableConfigProfileChecksTests(SimpleTestCase):
+    def test_the_checks_that_need_no_config_still_run(self) -> None:
+        from app.browser_launch import BrowserLaunchError
+        from app.doctor_checks import _profile_checks
+
+        with patch(
+            "app.url_router.load_url_rules", side_effect=BrowserLaunchError("bad toml")
+        ):
+            checks = _profile_checks(
+                {"XDG_CONFIG_HOME": "/app"},
+                home=None,
+                facts=lambda: {},
+                current_env={"XDG_CONFIG_HOME": "/shell"},
+            )
+        by_id = _by_id(checks)
+        self.assertEqual(
+            list(by_id),
+            [
+                "links_profiles",
+                "links_profile_cache",
+                "links_env",
+                "links_profile_access",
+            ],
+        )
+        self.assertEqual(by_id["links_profiles"].state, "skip")
+        self.assertIn("bad toml", by_id["links_profiles"].detail)
+        self.assertEqual(by_id["links_profile_cache"].state, "skip")
+        # The environment difference is the likely cause: it must still show.
+        self.assertEqual(by_id["links_env"].state, "warn")
+        self.assertIn("XDG_CONFIG_HOME", by_id["links_env"].detail)
+
+
+class DefaultBrowserUnreadableTests(SimpleTestCase):
+    def test_explicit_profiles_are_still_checked_and_borrowing_ones_flagged(
+        self,
+    ) -> None:
+        from app.browser_launch import BrowserLaunchError
+        from app.doctor_checks import _profile_checks
+        from app.doctor_profiles import BrowserFacts
+        from app.url_router import UrlRule
+
+        rules = [
+            UrlRule("*://a/*", BrowserSpec(app="edge", profile="Ghost")),
+            UrlRule("*://b/*", BrowserSpec(profile="Other")),
+        ]
+        facts = {
+            "edge": BrowserFacts(
+                app="edge", access="read", live={}, cache={}, reason=""
+            )
+        }
+        with (
+            patch("app.url_router.load_url_rules", return_value=rules),
+            patch(
+                "app.browser_default.load_default_browser",
+                side_effect=BrowserLaunchError("bad default"),
+            ),
+        ):
+            checks = _profile_checks({}, home=None, facts=lambda: facts, current_env={})
+        profiles = _by_id(checks)["links_profiles"]
+        self.assertEqual(profiles.state, "FAIL")
+        self.assertIn("Ghost", profiles.detail)
+        self.assertIn("unverified", profiles.detail)
+        self.assertIn("bad default", profiles.detail)
+
+    def test_a_clean_result_becomes_a_warning_naming_the_unverified_part(
+        self,
+    ) -> None:
+        from app.browser_launch import BrowserLaunchError
+        from app.doctor_checks import _profile_checks
+
+        with (
+            patch("app.url_router.load_url_rules", return_value=[]),
+            patch(
+                "app.browser_default.load_default_browser",
+                side_effect=BrowserLaunchError("bad default"),
+            ),
+        ):
+            checks = _profile_checks({}, home=None, facts=lambda: {}, current_env={})
+        profiles = _by_id(checks)["links_profiles"]
+        self.assertEqual(profiles.state, "warn")
+        self.assertIn("unverified", profiles.detail)
+
+
+class ProfileFactsBeforeRouteProbeTests(SimpleTestCase):
+    def test_facts_are_read_before_the_route_probe_but_listed_after_it(self) -> None:
+        order: list[str] = []
+
+        def facts():  # noqa: ANN202
+            order.append("facts")
+            return {}
+
+        def run(argv):  # noqa: ANN001, ANN202
+            if "route" in argv:  # the signature check also runs a command
+                order.append("probe")
+            return _run_ok(argv)
+
+        with TemporaryDirectory() as tmp:
+            with (
+                patch("app.url_router.load_url_rules", return_value=[]),
+                patch("app.browser_default.load_default_browser", return_value=None),
+            ):
+                checks = links_checks(
+                    status=_status(route_env={}),
+                    run=run,
+                    log_path=Path(tmp) / "none.log",
+                    http_default_id=lambda: BUNDLE_ID,
+                    profile_count=lambda: None,
+                    profile_facts=facts,
+                    current_env={},
+                )
+        self.assertLess(order.index("facts"), order.index("probe"))
+        ids = [c.id for c in checks]
+        self.assertLess(ids.index("links_route"), ids.index("links_profiles"))
+
+
+class ProfileCachePathTests(SimpleTestCase):
+    """The remembered list is read from the app's data directory, not the shell's."""
+
+    def _cache_path(self, env, shell):  # noqa: ANN001
+        from app.doctor_checks import _profile_checks
+
+        seen: dict[str, Path] = {}
+
+        def fake(*, cache_path, home=None, **_kwargs):  # noqa: ANN001
+            seen["path"] = cache_path
+            return {}
+
+        with (
+            patch.dict("os.environ", shell, clear=False),
+            patch("app.url_router.load_url_rules", return_value=[]),
+            patch("app.browser_default.load_default_browser", return_value=None),
+            patch("app.doctor_profiles.gather_facts", fake),
+        ):
+            _profile_checks(env, home=None, facts=None, current_env={})
+        return seen["path"]
+
+    def test_the_apps_bunnify_data_dir_wins_over_the_shells(self) -> None:
+        path = self._cache_path(
+            {"BUNNIFY_DATA_DIR": "/app/data"}, {"BUNNIFY_DATA_DIR": "/shell/data"}
+        )
+        self.assertEqual(path, Path("/app/data") / "browser-profiles.json")
+
+    def test_the_apps_xdg_data_home_is_used_and_the_shells_is_not(self) -> None:
+        path = self._cache_path(
+            {"XDG_DATA_HOME": "/app/xdg"},
+            {"XDG_DATA_HOME": "/shell/xdg", "BUNNIFY_DATA_DIR": ""},
+        )
+        self.assertEqual(path, Path("/app/xdg") / "bunnify" / "browser-profiles.json")
+
+    def test_an_override_only_the_shell_has_is_not_the_apps(self) -> None:
+        path = self._cache_path({}, {"BUNNIFY_DATA_DIR": "/shell/data"})
+        self.assertNotEqual(path.parent, Path("/shell/data"))
 
 
 class BrowserProfileCountTests(SimpleTestCase):
