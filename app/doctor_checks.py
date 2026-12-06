@@ -169,6 +169,7 @@ def links_checks(
             )
         )
         checks.append(_route_check(handler.bunnify, runner, handler.route_env))
+    checks.append(_fallback_check(handler.route_env))
     checks.append(_default_browser_check(handler.is_default, http_default_id))
     checks.append(_log_check(log_path or _links_log_path(home)))
     return checks
@@ -268,22 +269,76 @@ def _route_check(
     )
 
 
+def _app_environ(env: Mapping[str, str] | None) -> dict[str, str] | None:
+    """This process's environment as the app sees it: only its recorded overrides.
+
+    ``None`` (an app that predates the record) means this shell's own.
+    """
+    if env is None:
+        return None
+    from app.url_handler_app import ROUTE_ENV_VARS
+
+    environ = {k: v for k, v in os.environ.items() if k not in ROUTE_ENV_VARS}
+    environ.update(env)
+    return environ
+
+
+def _fallback_check(env: Mapping[str, str] | None) -> Check:
+    """A link no ``url_rules`` entry matches needs a usable ``default_browser``.
+
+    Probing two candidate links cannot prove a rule is a catch-all (a rule for
+    ``*/`` matches both and still misses ``https://host/docs``), so the
+    fallback is validated directly. It is only waived by a rule that is
+    exactly ``match = "*"``, which routes every link.
+    """
+    from app.browser_default import load_default_browser
+    from app.browser_launch import BrowserLaunchError
+    from app.url_router import load_url_rules
+
+    label = "browser for links no rule matches"
+    fix = "bunnify browsers default"
+    environ = _app_environ(env)
+    try:
+        rules = load_url_rules(environ=environ)
+        default = load_default_browser(environ=environ)
+    except (BrowserLaunchError, ValueError, OSError) as exc:
+        return Check("links_fallback", label, "FAIL", f"cannot read it: {exc}", fix)
+    if default is not None and default.app is not None:
+        profile = f" ({default.profile})" if default.profile else ""
+        return Check("links_fallback", label, "ok", f"{default.app}{profile}")
+    if any(rule.match == "*" for rule in rules):
+        return Check(
+            "links_fallback",
+            label,
+            "ok",
+            'not needed: a url_rules entry with match = "*" routes every link',
+        )
+    reason = (
+        "default_browser names a profile but no browser"
+        if default is not None
+        else "default_browser is not set"
+    )
+    return Check(
+        "links_fallback",
+        label,
+        "FAIL",
+        f"{reason}, so a link no url_rules entry matches opens nothing",
+        fix,
+    )
+
+
 def _unmatched_probe_url(env: Mapping[str, str] | None) -> str:
     """A link no ``url_rules`` entry matches, so the probe exercises the fallback.
 
     A probe a rule matches would pass even with ``default_browser`` unset, while
     every other link fails. The rules are read with the app's recorded
-    environment. When a catch-all rule matches every candidate there is no
-    unmatched link, so the fallback is not needed and any probe will do.
+    environment. If every candidate matches, the default probe is used; the
+    fallback itself is validated separately by :func:`_fallback_check`.
     """
     from app.browser_launch import BrowserLaunchError
-    from app.url_handler_app import ROUTE_ENV_VARS
     from app.url_router import load_url_rules, match_url_rule
 
-    environ: dict[str, str] | None = None
-    if env is not None:
-        environ = {k: v for k, v in os.environ.items() if k not in ROUTE_ENV_VARS}
-        environ.update(env)
+    environ = _app_environ(env)
     try:
         rules = load_url_rules(environ=environ)
         for host in LINKS_ROUTE_PROBE_HOSTS:

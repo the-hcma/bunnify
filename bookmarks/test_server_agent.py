@@ -1473,6 +1473,8 @@ class StatusBuildTests(SimpleTestCase):
         healthy: bool,
         server: HealthStatus | None,
         local: tuple[str, str] = ("1.4.0", "newnewnewnew"),
+        checkout: bool = False,
+        owns_listener: bool = True,
     ) -> tuple[int, str]:
         from app.server_agent import AGENT_LABEL, format_agent_plist, status_agent
 
@@ -1480,8 +1482,17 @@ class StatusBuildTests(SimpleTestCase):
         ctl.loaded = True
         with TemporaryDirectory() as tmp:
             home = Path(tmp)
-            program = home / "elsewhere" / "bunnify-server"
-            program.parent.mkdir()
+            if checkout:
+                root = home / "src" / "bunnify"
+                (root / "app").mkdir(parents=True)
+                (root / "scripts").mkdir()
+                (root / "pyproject.toml").write_text(
+                    '[project]\nname = "bunnify"\n', encoding="utf-8"
+                )
+                program = root / "scripts" / "bunnify-server"
+            else:
+                program = home / "elsewhere" / "bunnify-server"
+                program.parent.mkdir()
             _write_executable(program)
             plist = home / "Library" / "LaunchAgents" / f"{AGENT_LABEL}.plist"
             plist.parent.mkdir(parents=True)
@@ -1494,6 +1505,10 @@ class StatusBuildTests(SimpleTestCase):
             )
             stdout = StringIO()
             with (
+                patch(
+                    "app.server_agent._port_served_by_pid_dir",
+                    return_value=owns_listener,
+                ),
                 patch("app.server_agent.check_health", return_value=healthy),
                 patch("app.server_agent.fetch_health", return_value=server),
                 patch(
@@ -1524,6 +1539,19 @@ class StatusBuildTests(SimpleTestCase):
             "warning: the running server (1.3.0 (oldoldoldold)) is older", output
         )
         self.assertIn("Run: bunnify-server upgrade", output)
+
+    def test_a_checkout_hint_needs_the_agent_to_own_the_listener(self) -> None:
+        older = HealthStatus(ok=True, version="1.3.0", commit="oldoldoldold")
+        _code, owned = self._status(healthy=True, server=older, checkout=True)
+        self.assertIn("source checkout", owned.split("warning:")[1])
+        # A manually started server answers on the agent's port: the plist's
+        # checkout is still where the agent runs from, but not what to update.
+        _code, other = self._status(
+            healthy=True, server=older, checkout=True, owns_listener=False
+        )
+        self.assertIn("runs_from: source checkout", other)
+        self.assertIn("Run: bunnify-server upgrade", other)
+        self.assertNotIn("source checkout", other.split("warning:")[1])
 
     def test_a_matching_server_has_no_warning(self) -> None:
         _code, output = self._status(

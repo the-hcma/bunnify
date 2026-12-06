@@ -10,10 +10,12 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
+from app.browsers import BrowserSpec
 from app.doctor_checks import (
     LINKS_INSTALL_FIX,
     LINKS_ROUTE_PROBE_URL,
     Check,
+    _fallback_check,
     _log_check,
     _unmatched_probe_url,
     links_checks,
@@ -56,13 +58,18 @@ class LinksChecksTests(SimpleTestCase):
         log: str | None = None,
         http_default: str | None = BUNDLE_ID,
         rules: list | None = None,
+        has_default: bool = True,
     ):
         with TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "bunnify-links.log"
             if log is not None:
                 log_path.write_text(log, encoding="utf-8")
             # Never read the developer's real url_rules.
-            with patch("app.url_router.load_url_rules", return_value=rules or []):
+            default = BrowserSpec(app="edge") if has_default else None
+            with (
+                patch("app.url_router.load_url_rules", return_value=rules or []),
+                patch("app.browser_default.load_default_browser", return_value=default),
+            ):
                 return links_checks(
                     status=status,
                     run=run,
@@ -88,6 +95,7 @@ class LinksChecksTests(SimpleTestCase):
                 "links_signature",
                 "links_bunnify",
                 "links_route",
+                "links_fallback",
                 "links_default_browser",
                 "links_log",
             ],
@@ -231,6 +239,63 @@ class LinksChecksTests(SimpleTestCase):
             "links_default_browser"
         ]
         self.assertEqual(neither.state, "warn")
+
+
+class FallbackCheckTests(SimpleTestCase):
+    def _fallback(self, *, default, rules=None, env=None):  # noqa: ANN001
+        with (
+            patch("app.url_router.load_url_rules", return_value=rules or []),
+            patch("app.browser_default.load_default_browser", return_value=default),
+        ):
+            return _fallback_check(env)
+
+    def _rule(self, match: str):
+        from app.url_router import UrlRule
+
+        return UrlRule(match=match, spec=BrowserSpec(app="edge"))
+
+    def test_a_set_default_browser_is_ok(self) -> None:
+        check = self._fallback(default=BrowserSpec(app="chrome", profile="Work"))
+        self.assertEqual((check.state, check.detail), ("ok", "chrome (Work)"))
+
+    def test_no_default_fails_even_when_a_rule_covers_part_of_the_links(self) -> None:
+        # "*/" matches the probe links but not https://host/docs.
+        check = self._fallback(default=None, rules=[self._rule("*/")])
+        self.assertEqual(check.state, "FAIL")
+        self.assertIn("default_browser is not set", check.detail)
+        self.assertEqual(check.fix, "bunnify browsers default")
+
+    def test_only_a_bare_star_rule_waives_the_fallback(self) -> None:
+        check = self._fallback(default=None, rules=[self._rule("*")])
+        self.assertEqual(check.state, "ok")
+        self.assertIn("routes every link", check.detail)
+
+    def test_a_default_naming_only_a_profile_fails(self) -> None:
+        check = self._fallback(default=BrowserSpec(app=None, profile="Work"))
+        self.assertEqual(check.state, "FAIL")
+        self.assertIn("names a profile but no browser", check.detail)
+
+    def test_an_unreadable_config_fails_with_the_reason(self) -> None:
+        from app.browser_launch import BrowserLaunchError
+
+        with patch(
+            "app.url_router.load_url_rules", side_effect=BrowserLaunchError("bad toml")
+        ):
+            check = _fallback_check(None)
+        self.assertEqual(check.state, "FAIL")
+        self.assertIn("bad toml", check.detail)
+
+    def test_the_config_is_read_with_the_apps_recorded_environment(self) -> None:
+        with (
+            patch("app.url_router.load_url_rules", return_value=[]) as rules,
+            patch(
+                "app.browser_default.load_default_browser",
+                return_value=BrowserSpec(app="edge"),
+            ) as default,
+        ):
+            _fallback_check({"BUNNIFY_HOST": "box"})
+        self.assertEqual(rules.call_args.kwargs["environ"]["BUNNIFY_HOST"], "box")
+        self.assertEqual(default.call_args.kwargs["environ"]["BUNNIFY_HOST"], "box")
 
 
 class UnmatchedProbeTests(SimpleTestCase):

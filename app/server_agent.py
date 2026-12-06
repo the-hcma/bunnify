@@ -509,10 +509,16 @@ def status_agent(
         out(f"binary: {binary} (missing or not executable)")
     out(f"launchd_stdout: {stdout_path or 'none'}")
     out(f"launchd_stderr: {stderr_path or 'none'}")
+    live_url = base_url if healthy else None
     _print_server_build(
         out,
-        base_url=base_url if healthy else None,
+        base_url=live_url,
         origin=describe_server_origin(home=root) if installed else None,
+        # The plist says where the agent runs from, not that it is what
+        # answered: only a verified owner picks the upgrade hint.
+        owner=server_origin_for_url(live_url, home=root)
+        if installed and live_url
+        else None,
     )
     ok = installed and loaded and binary_ok and healthy
     return 0 if ok else 1
@@ -523,8 +529,13 @@ def _print_server_build(
     *,
     base_url: str | None,
     origin: ServerOrigin | None,
+    owner: ServerOrigin | None = None,
 ) -> None:
     """Print the running server's own build, how it compares, and where it runs.
+
+    *origin* is the LaunchAgent's configured program (``runs_from:``); *owner*
+    is that origin only when it is verified to own the listener, and only it
+    tailors the upgrade hint.
 
     ``version:`` is what the server reports, not this CLI's build (they differ
     after an upgrade that left the server on old code); ``cli:`` is this
@@ -546,7 +557,7 @@ def _print_server_build(
     if skew == "server_behind":
         out(
             f"warning: the running server ({format_build_label(health)}) is older "
-            f"than this CLI ({build_version()}). {server_upgrade_hint(origin)}"
+            f"than this CLI ({build_version()}). {server_upgrade_hint(owner)}"
         )
     elif skew == "server_ahead":
         out(
