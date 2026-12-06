@@ -1,0 +1,250 @@
+"""Doctor checks: a list of results, each with a state, a detail and a fix.
+
+The shape follows rusty-jack's ``doctor``: every check has an id, a label, a
+state (``ok``, ``warn``, ``FAIL``, ``skip`` or ``n/a``), a detail and, when
+something is wrong, the command that fixes it. An ``Overall:`` verdict covers
+every check, so one failing link-handler check cannot hide behind a healthy
+server.
+"""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+from app.theme import Theme
+
+if TYPE_CHECKING:
+    from app.url_handler_app import HandlerStatus
+
+CheckState = Literal["ok", "warn", "FAIL", "skip", "n/a"]
+
+LINKS_INSTALL_FIX = "bunnify spotty-bunny links install"
+LINKS_LOG_NAME = "bunnify-links.log"
+LINKS_LOG_TAIL_LINES = 20
+LINKS_ROUTE_PROBE_URL = "https://example.com/"
+CODESIGN = "/usr/bin/codesign"
+
+RunFn = Callable[[Sequence[str]], tuple[int, str]]
+
+
+@dataclass(frozen=True)
+class Check:
+    """One diagnosed fact: what was checked, how it came out, and the fix."""
+
+    id: str
+    label: str
+    state: CheckState
+    detail: str = ""
+    fix: str | None = None
+
+
+def overall_ok(checks: Sequence[Check]) -> bool:
+    """Whether no check FAILed (a ``warn`` is advice, not a failure)."""
+    return not any(check.state == "FAIL" for check in checks)
+
+
+def render_checks(
+    checks: Sequence[Check],
+    *,
+    print_fn: Callable[[str], None],
+    theme: Theme,
+) -> None:
+    """Print each check on a line, its fix beneath it, and the ``Overall:`` verdict."""
+    for check in checks:
+        line = f"[{check.state}] {check.id}: {check.label}"
+        if check.detail:
+            line += f" - {check.detail}"
+        if check.state == "FAIL":
+            line = theme.warn(line)
+        print_fn(line)
+        if check.fix and check.state in ("warn", "FAIL"):
+            print_fn(f"      fix: {check.fix}")
+    failed = [check.id for check in checks if check.state == "FAIL"]
+    if failed:
+        print_fn(theme.warn(f"Overall: FAIL ({', '.join(failed)})"))
+    else:
+        warned = [check.id for check in checks if check.state == "warn"]
+        suffix = f" (warnings: {', '.join(warned)})" if warned else ""
+        print_fn(f"Overall: ok{suffix}")
+
+
+def links_checks(
+    *,
+    home: Path | None = None,
+    log_path: Path | None = None,
+    run: RunFn | None = None,
+    status: HandlerStatus | None = None,
+) -> list[Check]:
+    """Diagnose the Bunnify Links app: installed, runnable, signed, in use, routing.
+
+    The app is optional, so "not installed" is ``n/a``, not a failure. Every
+    other check is about a link click that would silently go nowhere. *status*
+    is a ready :class:`~app.url_handler_app.HandlerStatus` (a test seam).
+    """
+    from app.url_handler_app import HANDLER_VERSION, handler_status
+    from app.url_handler_app import probe_run as default_run
+
+    runner = run or default_run
+    handler = status if status is not None else handler_status(home=home, run=runner)
+    if not handler.installed:
+        return [
+            Check(
+                "links_app",
+                "Bunnify Links app",
+                "n/a",
+                "not installed (optional)",
+                LINKS_INSTALL_FIX,
+            )
+        ]
+    checks = [Check("links_app", "Bunnify Links app", "ok", str(handler.path))]
+    if handler.current:
+        checks.append(
+            Check(
+                "links_version",
+                "handler version",
+                "ok",
+                f"current (v{HANDLER_VERSION})",
+            )
+        )
+    else:
+        checks.append(
+            Check(
+                "links_version",
+                "handler version",
+                "warn",
+                f"older than this install's handler (v{HANDLER_VERSION})",
+                LINKS_INSTALL_FIX,
+            )
+        )
+    checks.append(_signature_check(handler.path, runner))
+    if handler.problem is not None:
+        checks.append(
+            Check(
+                "links_bunnify",
+                "the bunnify the app runs",
+                "FAIL",
+                f"{handler.problem}; every clicked link would fail",
+                LINKS_INSTALL_FIX,
+            )
+        )
+        checks.append(
+            Check(
+                "links_route",
+                "a link routes to a browser",
+                "skip",
+                "the app's bunnify is unusable",
+            )
+        )
+    else:
+        checks.append(
+            Check(
+                "links_bunnify",
+                "the bunnify the app runs",
+                "ok",
+                handler.bunnify or "unknown",
+            )
+        )
+        checks.append(_route_check(handler.bunnify, runner))
+    if handler.is_default:
+        checks.append(
+            Check(
+                "links_default_browser",
+                "default web browser",
+                "ok",
+                "Bunnify Links handles http and https",
+            )
+        )
+    else:
+        checks.append(
+            Check(
+                "links_default_browser",
+                "default web browser",
+                "warn",
+                "Bunnify Links is not the default, so clicked links skip url_rules",
+                "System Settings > Desktop & Dock > Default web browser > "
+                "Bunnify Links",
+            )
+        )
+    checks.append(_log_check(log_path or _links_log_path(home)))
+    return checks
+
+
+def _signature_check(app: Path, run: RunFn) -> Check:
+    code, output = run([CODESIGN, "--verify", "--deep", "--strict", str(app)])
+    if code == 0:
+        return Check("links_signature", "ad hoc signature", "ok", "valid")
+    return Check(
+        "links_signature",
+        "ad hoc signature",
+        "FAIL",
+        output.splitlines()[-1] if output else f"codesign exited {code}",
+        LINKS_INSTALL_FIX,
+    )
+
+
+def _route_check(bunnify: str | None, run: RunFn) -> Check:
+    """Dry-run a link no rule needs to match, through the app's own bunnify."""
+    if not bunnify:
+        return Check(
+            "links_route",
+            "a link routes to a browser",
+            "skip",
+            "the app does not record its bunnify",
+        )
+    code, output = run([bunnify, "route", "--dry-run", LINKS_ROUTE_PROBE_URL])
+    detail = output.splitlines()[-1] if output else ""
+    if code == 0:
+        return Check("links_route", "a link routes to a browser", "ok", detail)
+    return Check(
+        "links_route",
+        "a link routes to a browser",
+        "FAIL",
+        detail or f"bunnify route exited {code}",
+        "bunnify browsers default (or add a url_rules entry)",
+    )
+
+
+def _log_check(log_path: Path) -> Check:
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return Check("links_log", "recent errors in the app log", "ok", "no log yet")
+    errors = [line for line in lines[-LINKS_LOG_TAIL_LINES:] if "error" in line.lower()]
+    if not errors:
+        return Check("links_log", "recent errors in the app log", "ok", "none")
+    return Check(
+        "links_log",
+        "recent errors in the app log",
+        "warn",
+        errors[-1].strip(),
+        f"read {log_path}",
+    )
+
+
+def _links_log_path(home: Path | None) -> Path:
+    return (
+        (home if home is not None else Path.home())
+        / "Library"
+        / "Logs"
+        / (LINKS_LOG_NAME)
+    )
+
+
+def run_links_checks(
+    *,
+    print_fn: Callable[[str], None],
+    theme: Theme,
+    home: Path | None = None,
+    run: RunFn | None = None,
+) -> int:
+    """Print the Links checks and return 1 when any FAILed, else 0 (macOS only)."""
+    if sys.platform != "darwin":
+        print_fn("The Bunnify Links app is only available on macOS.")
+        return 0
+    checks = links_checks(home=home, run=run)
+    render_checks(checks, print_fn=print_fn, theme=theme)
+    return 0 if overall_ok(checks) else 1

@@ -881,6 +881,7 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
             patch("app.cli.run_status", return_value=0),
             patch("app.spotty_bunny_agent.is_agent_installed", return_value=True),
             patch("app.spotty_bunny_agent.doctor_agent", return_value=1) as doctor,
+            patch("app.doctor_checks.run_links_checks", return_value=0),
         ):
             code = run_doctor(print_fn=lambda _l: None)
         doctor.assert_called_once()
@@ -897,10 +898,29 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
                 "app.spotty_bunny_launch.spotty_bunny_is_running", return_value=False
             ),
             patch("app.spotty_bunny_agent.doctor_agent") as doctor,
+            patch("app.doctor_checks.run_links_checks", return_value=0),
         ):
             code = run_doctor(print_fn=lambda _l: None)
         doctor.assert_not_called()
         self.assertEqual(code, 0)
+
+    def test_macos_runs_the_links_checks_even_without_spotty_bunny(self) -> None:
+        from app.cli import run_doctor
+
+        lines: list[str] = []
+        with (
+            patch("app.cli.sys.platform", "darwin"),
+            patch("app.cli.run_status", return_value=0),
+            patch("app.spotty_bunny_agent.is_agent_installed", return_value=False),
+            patch(
+                "app.spotty_bunny_launch.spotty_bunny_is_running", return_value=False
+            ),
+            patch("app.doctor_checks.run_links_checks", return_value=1) as links,
+        ):
+            code = run_doctor(print_fn=lines.append)
+        links.assert_called_once()
+        self.assertEqual(code, 1)
+        self.assertIn("Bunnify Links", "\n".join(lines))
 
     def test_run_doctor_passes_env_path_to_status(self) -> None:
         from app.cli import run_doctor

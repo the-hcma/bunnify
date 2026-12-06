@@ -337,22 +337,26 @@ def run_doctor(
     if sys.platform != "darwin":
         log("Privacy-grant diagnostics are only available on macOS.")
         return code
+    from app.doctor_checks import run_links_checks
     from app.spotty_bunny_agent import doctor_agent, is_agent_installed
     from app.spotty_bunny_launch import spotty_bunny_is_running
 
     if not (is_agent_installed() or spotty_bunny_is_running()):
         log("Not installed. Install with: bunnify spotty-bunny install")
-        return code
-    return max(
-        code,
-        doctor_agent(
-            print_err=lambda message: log(colors.warn(message)),
-            print_fn=lambda line: log(
-                colors.warn(line) if line.startswith("problem:") else line
+    else:
+        code = max(
+            code,
+            doctor_agent(
+                print_err=lambda message: log(colors.warn(message)),
+                print_fn=lambda line: log(
+                    colors.warn(line) if line.startswith("problem:") else line
+                ),
+                prompt_fn=prompt_fn,
             ),
-            prompt_fn=prompt_fn,
-        ),
-    )
+        )
+    log("")
+    log(colors.header("Bunnify Links"))
+    return max(code, run_links_checks(print_fn=log, theme=colors))
 
 
 def run_setup(

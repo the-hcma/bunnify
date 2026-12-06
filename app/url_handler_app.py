@@ -281,6 +281,11 @@ def _probe_run(argv: Sequence[str]) -> tuple[int, str]:
     return _run_with_timeout(argv, PROBE_TIMEOUT_S)
 
 
+def probe_run(argv: Sequence[str]) -> tuple[int, str]:
+    """Run one tool quickly (``PROBE_TIMEOUT_S``): exit code and combined output."""
+    return _probe_run(argv)
+
+
 def _run_with_timeout(argv: Sequence[str], timeout: float) -> tuple[int, str]:
     try:
         completed = subprocess.run(

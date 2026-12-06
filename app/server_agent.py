@@ -20,7 +20,7 @@ from typing import Literal
 from urllib.parse import urlparse
 from xml.sax.saxutils import escape
 
-from app.client import check_health
+from app.client import check_health, fetch_health
 from app.config import run_dir
 from app.local_server import port_is_free, stop_local_server
 from app.process_marker import SERVER_COMPONENT, build_marker_arguments
@@ -509,9 +509,50 @@ def status_agent(
         out(f"binary: {binary} (missing or not executable)")
     out(f"launchd_stdout: {stdout_path or 'none'}")
     out(f"launchd_stderr: {stderr_path or 'none'}")
-    out(f"version: {build_version()}")
+    _print_server_build(
+        out,
+        base_url=base_url if healthy else None,
+        origin=describe_server_origin(home=root) if installed else None,
+    )
     ok = installed and loaded and binary_ok and healthy
     return 0 if ok else 1
+
+
+def _print_server_build(
+    out: Callable[[str], None],
+    *,
+    base_url: str | None,
+    origin: ServerOrigin | None,
+) -> None:
+    """Print the running server's own build, how it compares, and where it runs.
+
+    ``version:`` is what the server reports, not this CLI's build (they differ
+    after an upgrade that left the server on old code); ``cli:`` is this
+    install. A mismatch is a warning, never a failure of the status exit code.
+    """
+    from app.coherence import classify_server_skew, format_build_label
+
+    health = fetch_health(base_url) if base_url else None
+    if health is None or not health.ok:
+        out("version: unknown (the server is not reachable)")
+    else:
+        out(f"version: {format_build_label(health)}")
+    out(f"cli: {build_version()}")
+    if origin is not None:
+        out(f"runs_from: {origin.describe()}")
+    if health is None or not health.ok:
+        return
+    skew = classify_server_skew(health)
+    if skew == "server_behind":
+        out(
+            f"warning: the running server ({format_build_label(health)}) is older "
+            f"than this CLI ({build_version()}). {server_upgrade_hint(origin)}"
+        )
+    elif skew == "server_ahead":
+        out(
+            f"warning: the running server ({format_build_label(health)}) is newer "
+            f"than this CLI ({build_version()})."
+        )
 
 
 def uninstall_agent(
