@@ -223,9 +223,25 @@ def _signature_check(app: Path, run: RunFn) -> Check:
         "links_signature",
         "ad hoc signature",
         "FAIL",
-        output.splitlines()[-1] if output else f"codesign exited {code}",
+        _codesign_reason(output, app) or f"codesign exited {code}",
         LINKS_INSTALL_FIX,
     )
+
+
+def _codesign_reason(output: str, app: Path) -> str:
+    """The line of ``codesign``'s failure output that says what is wrong.
+
+    It prints the reason first (``<path>: invalid Info.plist ...``) and may
+    add notes after it, such as ``In architecture: arm64``, so the last line is
+    not the reason. The app's path is dropped from the front, it is in the
+    ``links_app`` line already.
+    """
+    for line in output.splitlines():
+        text = line.strip()
+        if not text or text.startswith("In architecture:"):
+            continue
+        return text.removeprefix(f"{app}: ")
+    return ""
 
 
 def _route_check(
