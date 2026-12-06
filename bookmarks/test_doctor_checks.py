@@ -125,7 +125,7 @@ class LinksChecksTests(SimpleTestCase):
         self.assertIn("sealed resource", check.detail)
 
     def test_the_signature_reason_is_not_the_architecture_note(self) -> None:
-        app = "/Applications/Bunnify Links.app"
+        app = _status().path  # a Path, so separators match on every platform
 
         def run(argv):  # noqa: ANN001
             if "--verify" in argv:
