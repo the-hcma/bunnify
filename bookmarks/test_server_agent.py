@@ -1259,6 +1259,58 @@ class ServerOriginTests(SimpleTestCase):
             )
             self.assertIn(f"`{clear_pin}`", pipx_pinned)
 
+    def test_ownership_uses_the_pid_dir_recorded_in_the_plist(self) -> None:
+        from app.server_agent import (
+            agent_plist_path,
+            describe_server_origin,
+            format_agent_plist,
+            server_origin_for_url,
+        )
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            program = Path(tmp) / "bin" / "bunnify-server"
+            program.parent.mkdir()
+            program.write_text("", encoding="utf-8")
+            custom = Path(tmp) / "custom-run"
+            plist = agent_plist_path(home=home)
+            plist.parent.mkdir(parents=True)
+            plist.write_text(
+                format_agent_plist(
+                    home=home,
+                    program_arguments=[str(program), "--pid-dir", str(custom)],
+                ),
+                encoding="utf-8",
+            )
+            origin = describe_server_origin(home=home)
+            assert origin is not None
+            self.assertEqual(origin.pid_dir, str(custom))
+            with (
+                patch("app.server_agent.describe_server_origin", return_value=origin),
+                patch(
+                    "app.server_agent._port_served_by_pid_dir", return_value=True
+                ) as owned,
+            ):
+                self.assertEqual(server_origin_for_url("http://127.0.0.1:8000"), origin)
+            owned.assert_called_once_with(8000, custom)
+
+    def test_ownership_falls_back_to_the_default_pid_dir(self) -> None:
+        from app.server_agent import (
+            ServerOrigin,
+            launchd_pid_dir,
+            server_origin_for_url,
+        )
+
+        origin = ServerOrigin("pipx", "/p", "/q", port=8000)
+        with (
+            patch("app.server_agent.describe_server_origin", return_value=origin),
+            patch(
+                "app.server_agent._port_served_by_pid_dir", return_value=True
+            ) as owned,
+        ):
+            server_origin_for_url("http://127.0.0.1:8000")
+        owned.assert_called_once_with(8000, launchd_pid_dir())
+
     def test_a_non_table_project_is_not_a_bunnify_checkout(self) -> None:
         from app.server_agent import describe_server_origin
 

@@ -274,6 +274,7 @@ class ServerOrigin:
     root: str | None = None
     port: int = DEFAULT_PORT
     pinned: bool = False
+    pid_dir: str | None = None
 
     def describe(self) -> str:
         """One line for the About panel, its diagnostics and the upgrade hint."""
@@ -299,18 +300,30 @@ def describe_server_origin(*, home: Path | None = None) -> ServerOrigin | None:
     program = argv[0]
     port = _port_from_argv(argv) or DEFAULT_PORT
     pinned = _plist_program_pinned(plist)
+    recorded_pid_dir = _pid_dir_from_argv(argv)
+    pid_dir = str(recorded_pid_dir) if recorded_pid_dir is not None else None
     try:
         resolved = Path(program).resolve(strict=False)
     except OSError, RuntimeError:
         resolved = Path(program)
     if _in_pipx_venv(resolved):
-        return ServerOrigin("pipx", program, str(plist), port=port, pinned=pinned)
+        return ServerOrigin(
+            "pipx", program, str(plist), port=port, pinned=pinned, pid_dir=pid_dir
+        )
     for parent in list(resolved.parents)[:4]:
         if _is_bunnify_checkout(parent):
             return ServerOrigin(
-                "checkout", program, str(plist), str(parent), port=port, pinned=pinned
+                "checkout",
+                program,
+                str(plist),
+                str(parent),
+                port=port,
+                pinned=pinned,
+                pid_dir=pid_dir,
             )
-    return ServerOrigin("other", program, str(plist), port=port, pinned=pinned)
+    return ServerOrigin(
+        "other", program, str(plist), port=port, pinned=pinned, pid_dir=pid_dir
+    )
 
 
 def _is_bunnify_checkout(root: Path) -> bool:
@@ -369,7 +382,10 @@ def server_origin_for_url(
         return None
     if url_port != origin.port:
         return None
-    return origin if _port_served_by_pid_dir(origin.port, launchd_pid_dir()) else None
+    # The agent's own pid directory, as recorded in its plist (an agent installed
+    # with a custom data directory is not under this process's default one).
+    pid_dir = Path(origin.pid_dir) if origin.pid_dir else launchd_pid_dir()
+    return origin if _port_served_by_pid_dir(origin.port, pid_dir) else None
 
 
 def _pipx_server_command() -> str:
