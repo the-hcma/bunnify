@@ -5,6 +5,8 @@ set -euo pipefail
 readonly package='bunnify'
 readonly poll_interval_s=15
 readonly poll_timeout_s=600
+readonly install_attempts=3
+readonly install_retry_delay_s=15
 temp_root=''
 
 die() {
@@ -41,6 +43,42 @@ release_is_available() {
     '.info.version == $version and (.urls | length > 0)' \
     "$json_file" >/dev/null &&
     grep --fixed-strings --quiet "${package}-${version}" "$simple_file"
+}
+
+# uv's messages for a release the index cannot see yet and for a transient
+# network problem. Anything else (a bad invocation, a broken build) is permanent.
+is_transient_install_failure() {
+  grep --extended-regexp --ignore-case --quiet \
+    'no version of|no matching distribution|failed to fetch|error sending request|connection (reset|refused|closed)|timed out|temporary failure|dns error|(http status|status code):? ?(429|5[0-9][0-9])' \
+    "$1"
+}
+
+# A cached copy of the package index can predate the release even after PyPI
+# serves it (a CI job restores uv's cache), so ask uv to refetch this package's
+# metadata, and retry a few times, only for failures that can clear by waiting.
+install_release() {
+  local -r version="$1"
+  local -r venv_dir="$2"
+  local -r log_file="${temp_root}/install.log"
+  local attempt status
+
+  for ((attempt = 1; attempt <= install_attempts; attempt++)); do
+    status=0
+    timeout 180 uv pip install \
+      --python "${venv_dir}/bin/python" \
+      --refresh-package "$package" \
+      "${package}==${version}" >"$log_file" 2>&1 || status=$?
+    cat "$log_file"
+    ((status == 0)) && return 0
+    # 124 is `timeout` killing a stalled install, which prints nothing itself.
+    ((status == 124)) || is_transient_install_failure "$log_file" || return 1
+    if ((attempt < install_attempts)); then
+      printf 'verify-pypi-release: install attempt %d of %d failed; retrying in %ds\n' \
+        "$attempt" "$install_attempts" "$install_retry_delay_s" >&2
+      sleep "$install_retry_delay_s"
+    fi
+  done
+  return 1
 }
 
 main() {
@@ -84,9 +122,8 @@ main() {
   fi
 
   timeout 120 uv venv --python 3.14 "$venv_dir"
-  timeout 180 uv pip install \
-    --python "${venv_dir}/bin/python" \
-    "${package}==${version}"
+  install_release "$version" "$venv_dir" ||
+    die "could not install ${package}==${version} after ${install_attempts} attempts"
   bin_dir="${venv_dir}/bin"
   readonly bin_dir
 
