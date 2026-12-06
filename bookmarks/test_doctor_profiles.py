@@ -251,7 +251,9 @@ class AccessCheckTests(SimpleTestCase):
     def test_nothing_able_to_refresh_a_needed_list_is_a_warning(self) -> None:
         check = access_check(self.USES, {"edge": _denied("edge")})
         self.assertEqual(check.state, "warn")
-        self.assertIn("Nothing can refresh the list for Edge", check.detail)
+        self.assertIn("This terminal cannot read the list for Edge", check.detail)
+        self.assertIn("nothing is remembered yet", check.detail)
+        self.assertIn("Spotty Bunny", check.fix or "")
         self.assertIn("Full Disk Access", check.fix or "")
 
     def test_a_remembered_list_is_enough_when_the_terminal_cannot_read(self) -> None:

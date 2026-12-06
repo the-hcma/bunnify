@@ -341,9 +341,12 @@ def access_check(
 ) -> Check:
     """Which process can read each browser's profile list.
 
-    This terminal is the process that refreshes the app's remembered list; the
-    app reads only that list, by design. Spotty Bunny's own access is reported
-    in the Spotty Bunny section above (``browser_profiles:``).
+    This terminal is checked directly: a run from it remembers the list for the
+    app, which reads only that list, by design. Any other process with access
+    refreshes it the same way (Spotty Bunny, when it has Full Disk Access, as
+    its own launches show in its ``browser_profiles:`` line above), so a warning
+    here is about this terminal and an empty remembered list, not a claim that
+    nothing could ever fill it.
     """
     label = "who can read the browsers' profile lists"
     if not facts:
@@ -372,9 +375,11 @@ def access_check(
             "links_profile_access",
             label,
             "warn",
-            f"{detail}. Nothing can refresh the list for {', '.join(denied)}",
+            f"{detail}. This terminal cannot read the list for {', '.join(denied)} "
+            "and nothing is remembered yet",
             "give your terminal Full Disk Access (docs/CONFIG.md, Browser and "
-            "profile), then " + LINKS_REFRESH_FIX,
+            "profile), then " + LINKS_REFRESH_FIX + "; a Spotty Bunny that has it "
+            "also remembers the list when it launches a profile shortcut",
         )
     # Full Disk Access does not help these: a browser that never ran has no
     # profiles yet, and unreadable state is the browser's own problem.
