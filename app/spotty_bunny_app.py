@@ -242,6 +242,12 @@ from app.spotty_bunny_update import (
     refresh_update_status,
     summarize_update_check,
 )
+from app.url_handler_app import (
+    DEFAULT_RESTORED_MESSAGE,
+    MANUAL_DEFAULT_HINT,
+    handler_app_path,
+    release_default_browser,
+)
 from app.version import get_build_info
 
 FIELD_CORNER_RADIUS = 8.0
@@ -504,12 +510,40 @@ class SpottyBunnyController(NSObject):
         if not _confirm_uninstall():
             return
         logger.info("uninstall from logo menu")
-        # Off the main thread: handing the default browser back can wait on
-        # macOS's own confirmation prompt, and the overlay must stay alive.
-        self._io.submit(self._perform_uninstall, self._uninstall_ready)
+        # Stage one, off the main thread: handing the default browser back can
+        # wait on macOS's own confirmation prompt. It runs before the agent is
+        # torn down so that guidance can still be shown to the person.
+        self._io.submit(self._release_default_for_uninstall, self._default_released)
+
+    def _release_default_for_uninstall(self) -> str | None:
+        if not handler_app_path().exists():
+            return None
+        return release_default_browser(say=lambda text: logger.info("%s", text))
+
+    def _default_released(self, result: object) -> None:
+        def apply() -> None:
+            message: str | None
+            if isinstance(result, Exception):
+                message = (
+                    f"Could not restore the default web browser ({result}). "
+                    f"{MANUAL_DEFAULT_HINT}."
+                )
+            else:
+                message = result if isinstance(result, str) else None
+            if message:
+                logger.info("%s", message)
+                if message != DEFAULT_RESTORED_MESSAGE:
+                    _show_notice(UNINSTALL_MENU_TITLE, message)
+            # Stage two: remove the agent and the app, then quit.
+            self._io.submit(self._perform_uninstall, self._uninstall_ready)
+
+        _run_on_main(apply)
 
     def _perform_uninstall(self) -> None:
-        uninstall_agent(print_err=lambda message: logger.info("%s", message))
+        uninstall_agent(
+            link_release=lambda: None,  # already handled in stage one
+            print_err=lambda message: logger.info("%s", message),
+        )
 
     def upgradeSpottyBunny_(self, _sender) -> None:
         """Upgrade via pipx, rewrite the plist, then quit so KeepAlive relaunches."""
@@ -1553,6 +1587,16 @@ class _CenteredWrappingFieldCell(NSTextFieldCell):
             rect.size.width,
             text_height,
         )
+
+
+def _show_notice(title: str, text: str) -> None:
+    """Tell the person something that would otherwise only reach the log."""
+    alert = NSAlert.alloc().init()
+    alert.setAlertStyle_(NSAlertStyleWarning)
+    alert.setMessageText_(title)
+    alert.setInformativeText_(text)
+    alert.addButtonWithTitle_("OK")
+    alert.runModal()
 
 
 def _confirm_install_gh() -> bool:

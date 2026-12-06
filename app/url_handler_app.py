@@ -262,6 +262,7 @@ DEFAULT_SWITCH_TIMEOUT_S = 20.0
 """The Launch Services call returns at once; the prompt is shown afterwards."""
 DEFAULT_SWITCH_SETTLE_S = 60.0
 """How long to wait for the person to confirm macOS's prompt before giving up."""
+DEFAULT_RESTORED_MESSAGE = "switched the default web browser back to Safari"
 MANUAL_DEFAULT_HINT = (
     "Choose a browser in System Settings > Desktop & Dock > Default web browser"
 )
@@ -327,10 +328,27 @@ def release_default_browser(
         lambda scheme: detect_default_browser_id(home=home, scheme=scheme)
     )
 
+    def reads() -> list[str]:
+        return [str(read(scheme) or "").lower() for scheme in _DEFAULT_SCHEMES]
+
     def still_ours() -> bool:
-        return any(
-            str(read(scheme) or "").lower() == BUNDLE_ID for scheme in _DEFAULT_SCHEMES
+        return BUNDLE_ID in reads()
+
+    def other_browsers() -> list[str]:
+        return [v for v in reads() if v and v not in (BUNDLE_ID, SAFARI_ID.lower())]
+
+    def confirmed() -> bool:
+        """Safari is positively the default (the other scheme may have no entry).
+
+        An unreadable or empty answer for both schemes proves nothing, so it
+        is never taken for success.
+        """
+        return (
+            not still_ours() and not other_browsers() and SAFARI_ID.lower() in reads()
         )
+
+    def settled() -> bool:
+        return confirmed() or (not still_ours() and bool(other_browsers()))
 
     if not still_ours():
         return None
@@ -351,7 +369,7 @@ def release_default_browser(
     # wait is measured on the clock, not by counting sleeps, so slow reads of
     # the default cannot stretch it.
     end = now() + (settle_s if requested else 0.0)
-    while still_ours():
+    while not settled():
         remaining = end - now()
         if remaining <= 0:
             break
@@ -366,7 +384,19 @@ def release_default_browser(
             f"Bunnify Links is still the default web browser ({cause}). "
             f"{MANUAL_DEFAULT_HINT}."
         )
-    return "switched the default web browser back to Safari"
+    others = other_browsers()
+    if others:
+        now_default = others[0]
+        return (
+            f"Bunnify Links is no longer the default web browser; it is now "
+            f"{now_default}."
+        )
+    if confirmed():
+        return DEFAULT_RESTORED_MESSAGE
+    return (
+        "Could not confirm that macOS switched the default web browser to "
+        f"Safari. {MANUAL_DEFAULT_HINT}."
+    )
 
 
 _ENV_KEY = "BunnifyLinksEnv"

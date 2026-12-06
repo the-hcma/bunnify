@@ -4742,19 +4742,39 @@ class SpottyBunnyLaunchTests(SimpleTestCase):
         self.assertIn('{"cancel:", "cancelOperation:"}', source)
         self.assertIn("tap Escape → dismiss", source)
 
-    def test_menu_uninstall_runs_off_the_main_thread_and_always_quits(self) -> None:
+    def test_menu_uninstall_releases_the_default_first_and_tells_the_person(
+        self,
+    ) -> None:
         source = (
             Path(__file__).resolve().parents[1] / "app" / "spotty_bunny_app.py"
         ).read_text(encoding="utf-8")
-        # Handing the default browser back can wait on macOS's own prompt, so
-        # the uninstall is submitted to the IO thread, not run in the action.
-        action = source.split("def uninstallSpottyBunny_")[1].split("def _perform")[0]
+        # Handing the default browser back can wait on macOS's own prompt, so it
+        # is submitted to the IO thread, and it runs before the agent is torn
+        # down so its guidance can still be shown.
+        action = source.split("def uninstallSpottyBunny_")[1].split("def _release")[0]
         self.assertIn(
-            "self._io.submit(self._perform_uninstall, self._uninstall_ready)", action
+            "self._io.submit(self._release_default_for_uninstall, "
+            "self._default_released)",
+            action,
         )
         self.assertNotIn("uninstall_agent(", action)
+        released = source.split("def _default_released")[1].split("def _perform")[0]
+        # Anything but the plain success is shown in an alert, then stage two.
+        self.assertLess(
+            released.index("_show_notice("), released.index("_perform_uninstall")
+        )
+        self.assertIn("DEFAULT_RESTORED_MESSAGE", released)
+        # Stage two must not wait for the prompt a second time.
+        perform = source.split("def _perform_uninstall")[1].split(
+            "def _uninstall_ready"
+        )[0]
+        self.assertIn("link_release=lambda: None", perform)
+
+    def test_menu_uninstall_always_quits_even_when_it_fails(self) -> None:
+        source = (
+            Path(__file__).resolve().parents[1] / "app" / "spotty_bunny_app.py"
+        ).read_text(encoding="utf-8")
         ready = source.split("def _uninstall_ready")[1].split("def _upgrade_ready")[0]
-        # A failed uninstall is logged and the app still quits (as before).
         self.assertLess(ready.index("uninstall failed"), ready.index("quit_ns_app"))
         self.assertNotIn("return", ready)
 

@@ -681,6 +681,65 @@ class ReleaseDefaultBrowserTests(SimpleTestCase):
             set_default_browser()
         self.assertNotIn("public.html", run.call_args.args[0][-1])
 
+    def test_unreadable_preferences_are_never_reported_as_safari(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID, http=BUNDLE_ID)
+        defaults.accepts = False
+        clock = _Clock()
+
+        def switch() -> bool:
+            defaults.schemes = {"http": None, "https": None}  # nothing readable
+            return True
+
+        message = release_default_browser(
+            default_id=defaults.read,
+            set_default=switch,
+            safari_present=lambda: True,
+            clock=clock.now,
+            sleep=clock.sleep,
+        )
+        self.assertIn("Could not confirm", message or "")
+        self.assertIn("System Settings", message or "")
+        self.assertAlmostEqual(clock.t, 60.0)
+
+    def test_another_browser_chosen_in_the_prompt_is_reported_as_that(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID, http=BUNDLE_ID)
+
+        def switch() -> bool:
+            defaults.schemes = {
+                "http": "com.google.chrome",
+                "https": "com.google.chrome",
+            }
+            return True
+
+        clock = _Clock()
+        message = release_default_browser(
+            default_id=defaults.read,
+            set_default=switch,
+            safari_present=lambda: True,
+            clock=clock.now,
+            sleep=clock.sleep,
+        )
+        self.assertIn("no longer the default", message or "")
+        self.assertIn("com.google.chrome", message or "")
+        self.assertNotIn("Safari", message or "")
+
+    def test_safari_on_one_scheme_and_no_entry_on_the_other_is_confirmed(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID, http=BUNDLE_ID)
+
+        def switch() -> bool:
+            defaults.schemes = {"http": None, "https": "com.apple.Safari"}
+            return True
+
+        clock = _Clock()
+        message = release_default_browser(
+            default_id=defaults.read,
+            set_default=switch,
+            safari_present=lambda: True,
+            clock=clock.now,
+            sleep=clock.sleep,
+        )
+        self.assertEqual(message, "switched the default web browser back to Safari")
+
     def test_the_real_reader_uses_the_given_home(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(
