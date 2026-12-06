@@ -270,13 +270,18 @@ MANUAL_DEFAULT_HINT = (
 _DEFAULT_SCHEMES = ("http", "https")
 _SWITCH_SCRIPT = (
     'ObjC.import("CoreServices");'
-    '$.LSSetDefaultHandlerForURLScheme($("http"), $("{app}"))'
-    '+$.LSSetDefaultHandlerForURLScheme($("https"), $("{app}"))'
+    "[$.LSSetDefaultHandlerForURLScheme($('http'), $('{app}')),"
+    "$.LSSetDefaultHandlerForURLScheme($('https'), $('{app}'))].join(',')"
 )
+"""Prints one status per scheme (``0,0``), so a partial failure is visible."""
 
 
 def set_default_browser(scheme_app: str = SAFARI_ID) -> bool:
-    """Ask Launch Services to make *scheme_app* the web browser (``True`` on status 0).
+    """Ask Launch Services to make *scheme_app* the web browser.
+
+    ``True`` when at least one scheme's request was accepted (status ``0``): a
+    prompt may then follow even if the other was refused. ``False`` only when
+    nothing was accepted.
 
     Only the ``http`` and ``https`` handlers change; whatever else handles HTML
     files is not ours to take over. The call returns at once and macOS then
@@ -294,7 +299,8 @@ def set_default_browser(scheme_app: str = SAFARI_ID) -> bool:
         ],
         DEFAULT_SWITCH_TIMEOUT_S,
     )
-    return code == 0 and output.strip().splitlines()[-1:] == ["0"]
+    lines = output.strip().splitlines()
+    return code == 0 and bool(lines) and "0" in lines[-1].split(",")
 
 
 def safari_installed(paths: Sequence[Path] = SAFARI_PATHS) -> bool:

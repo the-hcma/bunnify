@@ -676,7 +676,7 @@ class ReleaseDefaultBrowserTests(SimpleTestCase):
 
     def test_the_html_association_is_left_alone(self) -> None:
         with mock.patch(
-            "app.url_handler_app._run_with_timeout", return_value=(0, "0")
+            "app.url_handler_app._run_with_timeout", return_value=(0, "0,0")
         ) as run:
             set_default_browser()
         self.assertNotIn("public.html", run.call_args.args[0][-1])
@@ -750,8 +750,10 @@ class ReleaseDefaultBrowserTests(SimpleTestCase):
 class SetDefaultBrowserTests(SimpleTestCase):
     def test_only_a_zero_status_is_success(self) -> None:
         for result, expected in (
-            ((0, "0"), True),
-            ((0, "-10814"), False),
+            ((0, "0,0"), True),
+            ((0, "0,-10814"), True),  # one scheme accepted: a prompt may follow
+            ((0, "-10814,0"), True),
+            ((0, "-10814,-10814"), False),
             ((1, "osascript: boom"), False),
             ((0, ""), False),
         ):
@@ -767,7 +769,7 @@ class SetDefaultBrowserTests(SimpleTestCase):
 
     def test_the_call_itself_is_bounded(self) -> None:
         with mock.patch(
-            "app.url_handler_app._run_with_timeout", return_value=(0, "0")
+            "app.url_handler_app._run_with_timeout", return_value=(0, "0,0")
         ) as run:
             set_default_browser()
         self.assertLessEqual(run.call_args.args[1], 30)
