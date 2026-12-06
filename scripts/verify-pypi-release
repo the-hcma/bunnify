@@ -5,6 +5,8 @@ set -euo pipefail
 readonly package='bunnify'
 readonly poll_interval_s=15
 readonly poll_timeout_s=600
+readonly install_attempts=3
+readonly install_retry_delay_s=15
 temp_root=''
 
 die() {
@@ -41,6 +43,30 @@ release_is_available() {
     '.info.version == $version and (.urls | length > 0)' \
     "$json_file" >/dev/null &&
     grep --fixed-strings --quiet "${package}-${version}" "$simple_file"
+}
+
+# A cached copy of the package index can predate the release even after PyPI
+# serves it (a CI job restores uv's cache), so ask uv to refetch this package's
+# metadata, and retry a few times in case the index is still settling.
+install_release() {
+  local -r version="$1"
+  local -r venv_dir="$2"
+  local attempt
+
+  for ((attempt = 1; attempt <= install_attempts; attempt++)); do
+    if timeout 180 uv pip install \
+      --python "${venv_dir}/bin/python" \
+      --refresh-package "$package" \
+      "${package}==${version}"; then
+      return 0
+    fi
+    if ((attempt < install_attempts)); then
+      printf 'verify-pypi-release: install attempt %d of %d failed; retrying in %ds\n' \
+        "$attempt" "$install_attempts" "$install_retry_delay_s" >&2
+      sleep "$install_retry_delay_s"
+    fi
+  done
+  return 1
 }
 
 main() {
@@ -84,9 +110,8 @@ main() {
   fi
 
   timeout 120 uv venv --python 3.14 "$venv_dir"
-  timeout 180 uv pip install \
-    --python "${venv_dir}/bin/python" \
-    "${package}==${version}"
+  install_release "$version" "$venv_dir" ||
+    die "could not install ${package}==${version} after ${install_attempts} attempts"
   bin_dir="${venv_dir}/bin"
   readonly bin_dir
 
