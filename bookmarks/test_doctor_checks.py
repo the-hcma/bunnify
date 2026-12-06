@@ -52,6 +52,16 @@ def _by_id(checks: list[Check]) -> dict[str, Check]:
 
 
 class LinksChecksTests(SimpleTestCase):
+    def _absent(self) -> HandlerStatus:
+        """A not-installed status whose path certainly does not exist.
+
+        The default path is a real location, so a machine with the app
+        installed would take the broken-bundle branch instead.
+        """
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return _status(installed=False, path=Path(tmp.name) / "Bunnify Links.app")
+
     def _checks(
         self,
         status: HandlerStatus,
@@ -109,7 +119,7 @@ class LinksChecksTests(SimpleTestCase):
         self.assertTrue(overall_ok(checks))
 
     def test_several_profiles_turn_the_absent_note_into_an_offer(self) -> None:
-        checks = self._checks(_status(installed=False), profile_count=lambda: 3)
+        checks = self._checks(self._absent(), profile_count=lambda: 3)
         self.assertEqual([c.id for c in checks], ["links_app"])
         self.assertEqual(checks[0].state, "n/a")
         self.assertIn("3 browser profiles found", checks[0].detail)
@@ -125,7 +135,7 @@ class LinksChecksTests(SimpleTestCase):
         for count in (0, 1, None):
             with self.subTest(count=count):
                 checks = self._checks(
-                    _status(installed=False), profile_count=lambda count=count: count
+                    self._absent(), profile_count=lambda count=count: count
                 )
                 self.assertEqual(checks[0].detail, "not installed (optional)")
 
