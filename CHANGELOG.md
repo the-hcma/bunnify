@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.5.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.4.0...bunnify-v1.5.0) (2026-12-06)
+
+
+### Features
+
+* **doctor:** check the Bunnify Links app and report the running server's build ([#652](https://github.com/the-hcma/bunnify/issues/652)) ([4acb276](https://github.com/the-hcma/bunnify/commit/4acb2765d5036f3502c3f8a426d19195da354d6d))
+* **links:** switch the default browser back to Safari when uninstalling Bunnify Links ([#654](https://github.com/the-hcma/bunnify/issues/654)) ([ba696f7](https://github.com/the-hcma/bunnify/commit/ba696f79eef7e8ede625279479204ff6d3dfa59d))
+* **spotty-bunny:** say where the server runs from, tailor the upgrade hint, copyable About and a diagnostics command ([#651](https://github.com/the-hcma/bunnify/issues/651)) ([28f76bd](https://github.com/the-hcma/bunnify/commit/28f76bdc1d3152d1fdff474a598f2fa91692c5de))
+
+
+### Bug Fixes
+
+* **links:** report an app whose bunnify is missing, not executable or without route ([#649](https://github.com/the-hcma/bunnify/issues/649)) ([641bde0](https://github.com/the-hcma/bunnify/commit/641bde03f6a4c37b20f98d70bd5659f27c9db014))
+* **server-agent:** run the install that runs the command, not the first bunnify-server on PATH ([#648](https://github.com/the-hcma/bunnify/issues/648)) ([044b99d](https://github.com/the-hcma/bunnify/commit/044b99d0c8a714138758fc8a8782019d83122361))
+* **upgrade:** refresh the agents in the upgraded bunnify, not with half-replaced modules ([#650](https://github.com/the-hcma/bunnify/issues/650)) ([2a619ac](https://github.com/the-hcma/bunnify/commit/2a619aca260c68d0e1aab050d61578e1ccb3d5b0))
+
 ## [1.4.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.3.0...bunnify-v1.4.0) (2026-12-04)
 
 
