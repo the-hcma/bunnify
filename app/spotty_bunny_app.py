@@ -540,10 +540,12 @@ class SpottyBunnyController(NSObject):
         _run_on_main(apply)
 
     def _perform_uninstall(self) -> None:
-        uninstall_agent(
+        code = uninstall_agent(
             link_release=lambda: None,  # already handled in stage one
             print_err=lambda message: logger.info("%s", message),
         )
+        if code != 0:
+            raise RuntimeError(f"uninstall exited {code}")
 
     def upgradeSpottyBunny_(self, _sender) -> None:
         """Upgrade via pipx, rewrite the plist, then quit so KeepAlive relaunches."""
@@ -1336,7 +1338,11 @@ class SpottyBunnyController(NSObject):
     def _uninstall_ready(self, result: object) -> None:
         def apply() -> None:
             if isinstance(result, Exception):
+                # The KeepAlive agent may still be loaded: quitting now would
+                # have launchd start the overlay again, so stay up and say why.
                 logger.warning("uninstall failed: %s", result)
+                self._set_status(format_spotty_bunny_status(result))
+                return
             quit_ns_app(ns_app=NSApp, post_wake=_post_wake_event)
 
         _run_on_main(apply)

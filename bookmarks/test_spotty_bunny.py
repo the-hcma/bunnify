@@ -4770,13 +4770,21 @@ class SpottyBunnyLaunchTests(SimpleTestCase):
         )[0]
         self.assertIn("link_release=lambda: None", perform)
 
-    def test_menu_uninstall_always_quits_even_when_it_fails(self) -> None:
+    def test_menu_uninstall_stays_open_and_says_why_when_it_fails(self) -> None:
         source = (
             Path(__file__).resolve().parents[1] / "app" / "spotty_bunny_app.py"
         ).read_text(encoding="utf-8")
+        perform = source.split("def _perform_uninstall")[1]
+        perform = perform.split("def _uninstall_ready")[0]
+        # A non-zero exit becomes an error, so the callback can see it.
+        self.assertIn("raise RuntimeError", perform)
         ready = source.split("def _uninstall_ready")[1].split("def _upgrade_ready")[0]
-        self.assertLess(ready.index("uninstall failed"), ready.index("quit_ns_app"))
-        self.assertNotIn("return", ready)
+        failed, ok = ready.split("quit_ns_app")[0], "quit_ns_app"
+        # The failure branch reports and returns before the app can quit, so a
+        # still-loaded KeepAlive agent does not restart it behind the error.
+        self.assertIn("format_spotty_bunny_status(result)", failed)
+        self.assertIn("return", failed)
+        self.assertIn(ok, ready)
 
     def test_search_panel_has_no_title_bar_label(self) -> None:
         source = (
