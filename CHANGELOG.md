@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.6.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.5.0...bunnify-v1.6.0) (2026-12-06)
+
+
+### Features
+
+* **doctor:** check the Links app's profiles, remembered list, environment and profile access ([#660](https://github.com/the-hcma/bunnify/issues/660)) ([a47dee2](https://github.com/the-hcma/bunnify/commit/a47dee20ea0340737e0f883e4ac4a671444224d1))
+* **doctor:** offer to install Bunnify Links when several browser profiles exist ([#659](https://github.com/the-hcma/bunnify/issues/659)) ([e7642b5](https://github.com/the-hcma/bunnify/commit/e7642b5c981862151f635976811efeeda967e71f))
+
+
+### Bug Fixes
+
+* **doctor:** show codesign's reason, not its architecture note, when the signature fails ([#658](https://github.com/the-hcma/bunnify/issues/658)) ([2965347](https://github.com/the-hcma/bunnify/commit/2965347ed9bf4f715278c8ab4381f356021fca44))
+
 ## [1.5.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.4.0...bunnify-v1.5.0) (2026-12-06)
 
 
