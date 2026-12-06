@@ -57,8 +57,10 @@ from app.spotty_bunny_tap_health import (
 from app.url_handler_app import (
     LinkHandlerError,
     RunFn,
+    handler_app_path,
     handler_status,
     install_handler_app,
+    release_default_browser,
     uninstall_handler_app,
 )
 from app.version import build_version
@@ -542,6 +544,7 @@ def links_command(
     *,
     home: Path | None = None,
     link_default_id: Callable[[], str | None] | None = None,
+    link_release: Callable[[], str | None] | None = None,
     link_run: RunFn | None = None,
     platform: str | None = None,
     print_err: Callable[[str], None] | None = None,
@@ -572,6 +575,8 @@ def links_command(
             out(line)
         return 1 if any(line.startswith("problem:") for line in lines) else 0
     if action == "uninstall":
+        if handler_app_path(home=root).exists():
+            _release_default(err, link_release, home=root)
         try:
             removed = uninstall_handler_app(home=root, run=link_run)
         except OSError as exc:
@@ -592,6 +597,25 @@ def links_command(
         explicit=True,
     )
     return 0 if synced else 1
+
+
+def _release_default(
+    err: Callable[[str], None],
+    release: Callable[[], str | None] | None,
+    *,
+    home: Path,
+) -> None:
+    """Give the default web browser back to Safari before the app is deleted.
+
+    The uninstall goes on whatever happens here: a refused switch is reported,
+    never raised.
+    """
+    try:
+        message = (release or (lambda: release_default_browser(home=home)))()
+    except Exception as exc:  # noqa: BLE001 - never block the uninstall
+        message = f"could not restore the default web browser: {exc}"
+    if message:
+        err(f"{COMMAND_NAME}: {message}")
 
 
 def refresh_agent_plist(
@@ -838,6 +862,7 @@ def uninstall_agent(
     home: Path | None = None,
     launchctl: LaunchctlFn | None = None,
     pid_dir: Path | None = None,
+    link_release: Callable[[], str | None] | None = None,
     link_run: RunFn | None = None,
     platform: str | None = None,
     print_err: Callable[[str], None] | None = None,
@@ -857,6 +882,8 @@ def uninstall_agent(
     stop_spotty_bunny(pid_dir=pid_dir)
     clear_spotty_bunny_pid(pid_dir=pid_dir)
     try:
+        if handler_app_path(home=root).exists():
+            _release_default(err, link_release, home=root)
         if uninstall_handler_app(home=root, run=link_run):
             err(f"{COMMAND_NAME}: removed the link handler app")
     except OSError as exc:

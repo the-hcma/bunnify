@@ -26,6 +26,9 @@ from app.url_handler_app import (
     handler_app_path,
     handler_status,
     install_handler_app,
+    release_default_browser,
+    safari_installed,
+    set_default_browser,
     uninstall_handler_app,
 )
 
@@ -493,3 +496,122 @@ class StatusTests(_HomeCase):
         target = self.install()
         (target / "Contents" / "Info.plist").write_text("not a plist", encoding="utf-8")
         self.assertFalse(self.status().installed)
+
+
+class _Defaults:
+    """A stand-in for Launch Services: which app each scheme goes to."""
+
+    def __init__(self, **schemes: str | None) -> None:
+        self.schemes: dict[str, str | None] = {"http": None, "https": None}
+        self.schemes.update(schemes)
+        self.switches = 0
+        self.accepts = True
+
+    def read(self, scheme: str) -> str | None:
+        return self.schemes[scheme]
+
+    def switch(self) -> bool:
+        self.switches += 1
+        if self.accepts:
+            self.schemes = {"http": "com.apple.Safari", "https": "com.apple.Safari"}
+        return True
+
+
+class ReleaseDefaultBrowserTests(SimpleTestCase):
+    def _release(self, defaults: _Defaults, *, safari: bool = True) -> str | None:
+        return release_default_browser(
+            default_id=defaults.read,
+            set_default=defaults.switch,
+            safari_present=lambda: safari,
+            sleep=lambda _seconds: None,
+        )
+
+    def test_not_the_default_is_untouched_and_silent(self) -> None:
+        defaults = _Defaults(https="com.apple.Safari", http="com.apple.Safari")
+        self.assertIsNone(self._release(defaults))
+        self.assertEqual(defaults.switches, 0)
+
+    def test_the_default_is_switched_to_safari_and_verified(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID, http=BUNDLE_ID)
+        message = self._release(defaults)
+        self.assertEqual(defaults.switches, 1)
+        self.assertEqual(message, "switched the default web browser back to Safari")
+
+    def test_http_alone_counts_as_the_default(self) -> None:
+        defaults = _Defaults(https="com.apple.Safari", http=BUNDLE_ID)
+        self.assertIn("Safari", self._release(defaults) or "")
+        self.assertEqual(defaults.switches, 1)
+
+    def test_a_refused_switch_says_how_to_choose_by_hand(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID, http=BUNDLE_ID)
+        defaults.accepts = False
+        message = self._release(defaults) or ""
+        self.assertIn("still the default", message)
+        self.assertIn("System Settings", message)
+
+    def test_a_missing_safari_is_not_attempted(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID)
+        message = self._release(defaults, safari=False) or ""
+        self.assertEqual(defaults.switches, 0)
+        self.assertIn("Safari was not found", message)
+        self.assertIn("System Settings", message)
+
+    def test_it_waits_for_launch_services_to_record_the_switch(self) -> None:
+        defaults = _Defaults(https=BUNDLE_ID)
+        pauses: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            pauses.append(seconds)
+            if len(pauses) == 2:  # it lands a moment after the call returns
+                defaults.schemes["https"] = "com.apple.Safari"
+
+        defaults.accepts = False
+        message = release_default_browser(
+            default_id=defaults.read,
+            set_default=defaults.switch,
+            safari_present=lambda: True,
+            sleep=sleep,
+        )
+        self.assertEqual(message, "switched the default web browser back to Safari")
+        self.assertEqual(len(pauses), 2)
+
+    def test_the_real_reader_uses_the_given_home(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(
+                release_default_browser(home=Path(tmp), safari_present=lambda: True)
+            )
+
+
+class SetDefaultBrowserTests(SimpleTestCase):
+    def test_only_a_zero_status_is_success(self) -> None:
+        for result, expected in (
+            ((0, "0"), True),
+            ((0, "-10814"), False),
+            ((1, "osascript: boom"), False),
+            ((0, ""), False),
+        ):
+            with self.subTest(result=result):
+                with mock.patch(
+                    "app.url_handler_app._run_with_timeout", return_value=result
+                ) as run:
+                    self.assertEqual(set_default_browser(), expected)
+                argv = run.call_args.args[0]
+                self.assertEqual(argv[:3], ["/usr/bin/osascript", "-l", "JavaScript"])
+                self.assertIn("com.apple.Safari", argv[-1])
+                self.assertIn("LSSetDefaultHandlerForURLScheme", argv[-1])
+
+    def test_it_waits_for_a_confirmation_prompt(self) -> None:
+        with mock.patch(
+            "app.url_handler_app._run_with_timeout", return_value=(0, "0")
+        ) as run:
+            set_default_browser()
+        self.assertGreaterEqual(run.call_args.args[1], 60)
+
+
+class SafariInstalledTests(SimpleTestCase):
+    def test_any_known_location_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            present = Path(tmp) / "Safari.app"
+            present.mkdir()
+            self.assertTrue(safari_installed((Path(tmp) / "gone.app", present)))
+            self.assertFalse(safari_installed((Path(tmp) / "gone.app",)))

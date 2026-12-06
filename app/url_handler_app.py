@@ -13,8 +13,9 @@ The app lives in ``~/Applications`` (macOS does not offer an app from other
 places as a browser), is signed ad hoc, and is registered with Launch Services.
 Choosing it as the default web browser stays a manual step in System Settings,
 because macOS shows its own confirmation for that and gives scripts no way
-around it. Every external tool goes through an injectable runner so tests never
-build, sign or register anything on a real machine.
+around it. Uninstalling asks macOS to hand the default back to Safari first and
+says so when it cannot. Every external tool goes through an injectable runner so
+tests never build, sign or register anything on a real machine.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -248,6 +250,103 @@ def uninstall_handler_app(
         (run or _default_run)([str(LSREGISTER), "-u", str(target)])
         shutil.rmtree(target)
     return True
+
+
+SAFARI_ID = "com.apple.Safari"
+SAFARI_PATHS = (
+    Path("/Applications/Safari.app"),
+    Path("/System/Cryptexes/App/System/Applications/Safari.app"),
+    Path("/System/Applications/Safari.app"),
+)
+DEFAULT_SWITCH_TIMEOUT_S = 120.0
+"""macOS may ask the person to confirm the switch, so the call can wait on them."""
+DEFAULT_SWITCH_SETTLE_S = 3.0
+"""How long to wait for Launch Services to record the switch before re-reading."""
+MANUAL_DEFAULT_HINT = (
+    "Choose a browser in System Settings > Desktop & Dock > Default web browser"
+)
+
+_DEFAULT_SCHEMES = ("http", "https")
+_SWITCH_SCRIPT = (
+    'ObjC.import("CoreServices");'
+    '$.LSSetDefaultHandlerForURLScheme($("http"), $("{app}"))'
+    '+$.LSSetDefaultHandlerForURLScheme($("https"), $("{app}"))'
+    '+$.LSSetDefaultRoleHandlerForContentType($("public.html"), 0xFFFFFFFF, $("{app}"))'
+)
+
+
+def set_default_browser(scheme_app: str = SAFARI_ID) -> bool:
+    """Ask Launch Services to make *scheme_app* the web browser (``True`` on status 0).
+
+    macOS may show its own confirmation for ``http`` and ``https`` and gives
+    scripts no way around it, so a ``True`` here is not proof: callers re-read
+    the default (see :func:`release_default_browser`).
+    """
+    code, output = _run_with_timeout(
+        [
+            "/usr/bin/osascript",
+            "-l",
+            "JavaScript",
+            "-e",
+            _SWITCH_SCRIPT.replace("{app}", scheme_app),
+        ],
+        DEFAULT_SWITCH_TIMEOUT_S,
+    )
+    return code == 0 and output.strip().splitlines()[-1:] == ["0"]
+
+
+def safari_installed(paths: Sequence[Path] = SAFARI_PATHS) -> bool:
+    """Whether Safari is present (it lives in a different place on newer macOS)."""
+    return any(path.is_dir() for path in paths)
+
+
+def release_default_browser(
+    *,
+    home: Path | None = None,
+    default_id: Callable[[str], str | None] | None = None,
+    set_default: Callable[[], bool] | None = None,
+    safari_present: Callable[[], bool] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    settle_s: float = DEFAULT_SWITCH_SETTLE_S,
+) -> str | None:
+    """Hand the default web browser back to Safari before the app goes away.
+
+    Returns ``None`` when Bunnify Links is not the default for ``http`` or
+    ``https`` (nothing to do, nothing to say); otherwise a sentence saying what
+    happened. It never raises and never blocks the uninstall: when the switch
+    cannot be made (Safari missing, macOS refuses or the person declines its
+    prompt) the message says how to choose a browser by hand. The result is
+    verified by re-reading the default, because the switch can be silently
+    declined.
+    """
+    read = default_id or (
+        lambda scheme: detect_default_browser_id(home=home, scheme=scheme)
+    )
+
+    def still_ours() -> bool:
+        return any(
+            str(read(scheme) or "").lower() == BUNDLE_ID for scheme in _DEFAULT_SCHEMES
+        )
+
+    if not still_ours():
+        return None
+    if not (safari_present or safari_installed)():
+        return (
+            "Bunnify Links is the default web browser and Safari was not found. "
+            f"{MANUAL_DEFAULT_HINT}."
+        )
+    (set_default or set_default_browser)()
+    pause = sleep or time.sleep
+    deadline = settle_s
+    while still_ours() and deadline > 0:
+        pause(0.5)
+        deadline -= 0.5
+    if still_ours():
+        return (
+            "Bunnify Links is still the default web browser (macOS did not switch "
+            f"it to Safari). {MANUAL_DEFAULT_HINT}."
+        )
+    return "switched the default web browser back to Safari"
 
 
 _ENV_KEY = "BunnifyLinksEnv"

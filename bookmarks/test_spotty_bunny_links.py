@@ -226,6 +226,47 @@ class LinksCommandTests(_Case):
         self.assertEqual(self.links("uninstall"), 0)
         self.assertIn("not installed", self.err[0])
 
+    def test_uninstall_restores_the_default_browser_first(self) -> None:
+        self.links("install")
+        events: list[str] = []
+
+        def release() -> str:
+            events.append(f"release app_exists={self.app.exists()}")
+            return "switched the default web browser back to Safari"
+
+        self.assertEqual(self.links("uninstall", link_release=release), 0)
+        self.assertEqual(events, ["release app_exists=True"])
+        self.assertFalse(self.app.exists())
+        self.assertIn(
+            "spotty-bunny: switched the default web browser back to Safari",
+            self.err,
+        )
+
+    def test_a_refused_restore_still_removes_the_app(self) -> None:
+        self.links("install")
+        code = self.links(
+            "uninstall", link_release=lambda: "Bunnify Links is still the default"
+        )
+        self.assertEqual(code, 0)
+        self.assertFalse(self.app.exists())
+        self.assertTrue(any("still the default" in line for line in self.err))
+        self.assertTrue(any("removed the link handler app" in m for m in self.err))
+
+    def test_a_failing_restore_never_blocks_the_uninstall(self) -> None:
+        self.links("install")
+
+        def boom() -> str:
+            raise RuntimeError("osascript vanished")
+
+        self.assertEqual(self.links("uninstall", link_release=boom), 0)
+        self.assertFalse(self.app.exists())
+        self.assertTrue(any("osascript vanished" in line for line in self.err))
+
+    def test_nothing_is_restored_when_the_app_is_not_installed(self) -> None:
+        calls: list[str] = []
+        self.links("uninstall", link_release=lambda: calls.append("x") or None)
+        self.assertEqual(calls, [])
+
     def test_bad_usage_and_other_platforms(self) -> None:
         self.assertEqual(self.links("bogus"), 2)
         self.assertEqual(self.links("install", "extra"), 2)
@@ -349,6 +390,43 @@ class LifecycleTests(_Case):
         self.assertEqual(code, 0)
         self.assertFalse(self.app.exists())
         self.assertTrue(any("removed the link handler app" in m for m in self.err))
+
+    def test_uninstall_restores_the_default_browser_before_removing_the_app(
+        self,
+    ) -> None:
+        self.links("install")
+        seen: list[bool] = []
+
+        def release() -> str:
+            seen.append(self.app.exists())
+            return "switched the default web browser back to Safari"
+
+        code = uninstall_agent(
+            home=self.home,
+            launchctl=lambda *a, **k: mock.Mock(returncode=1, stdout="", stderr=""),
+            link_release=release,
+            link_run=self.tools,
+            pid_dir=self.home / "pids",
+            platform="darwin",
+            print_err=self.err.append,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, [True])
+        self.assertTrue(any("back to Safari" in m for m in self.err))
+        self.assertFalse(self.app.exists())
+
+    def test_uninstall_without_the_app_does_not_touch_the_default(self) -> None:
+        calls: list[str] = []
+        uninstall_agent(
+            home=self.home,
+            launchctl=lambda *a, **k: mock.Mock(returncode=1, stdout="", stderr=""),
+            link_release=lambda: calls.append("x") or None,
+            link_run=self.tools,
+            pid_dir=self.home / "pids",
+            platform="darwin",
+            print_err=self.err.append,
+        )
+        self.assertEqual(calls, [])
 
     def test_status_includes_the_handler_line(self) -> None:
         self.links("install")
