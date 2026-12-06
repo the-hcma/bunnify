@@ -12,6 +12,12 @@ Releases are automated with [Release Please](https://github.com/googleapis/relea
 
 Release Please scans every commit since the previous tag. Keep squash commit subjects conventional, and configure GitHub's `squash_merge_commit_message` setting as `BLANK` so repeated PR-body commit lines do not become duplicate changelog entries.
 
+## Forcing a version
+
+Release Please opens a release only when a `feat:` or `fix:` commit landed since the last tag, and a `Release-As:` commit footer does not survive this repository's squash merges. To cut a release anyway, add `"release-as": "X.Y.Z"` to the package entry in `release-please-config.json` in a PR whose title is a `fix:`, and merge it.
+
+The setting is temporary and the cleanup is required: once the release PR has merged and the `bunnify-vX.Y.Z` tag exists, remove the `release-as` line in a `chore:` PR. The config is read on every Release Please run, so a leftover setting makes the next release target the same version, which PyPI rejects. Do not remove it earlier, because the release PR still needs it.
+
 ## Trusted publisher setup
 
 An operator must configure both services before the first publish:
