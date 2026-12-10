@@ -6179,6 +6179,27 @@ class SpottyBunnyUpdateTests(SimpleTestCase):
 
         self.assertIsNone(github_latest_release_version(urlopen=fail))
 
+    def test_release_lookups_are_none_on_a_truncated_response(self) -> None:
+        import http.client
+
+        from app.pypi import github_latest_release_version, pypi_latest_version
+
+        class _Truncated:
+            def __enter__(self) -> _Truncated:
+                return self
+
+            def __exit__(self, *_exc: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                raise http.client.IncompleteRead(b"{", 10)
+
+        def opener(*_a: object, **_k: object) -> _Truncated:
+            return _Truncated()
+
+        self.assertIsNone(github_latest_release_version(urlopen=opener))
+        self.assertIsNone(pypi_latest_version(urlopen=opener))
+
     def test_pypi_cache_lag_notice_only_when_github_is_ahead(self) -> None:
         from app.pypi import pypi_cache_lag_notice
 

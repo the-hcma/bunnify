@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -31,6 +32,7 @@ def pypi_latest_version(*, urlopen: UrlOpen | None = None) -> str | None:
             payload = json.loads(response.read().decode("utf-8"))
     except (
         OSError,
+        http.client.HTTPException,
         TimeoutError,
         ValueError,
         json.JSONDecodeError,
@@ -58,6 +60,7 @@ def github_latest_release_version(*, urlopen: UrlOpen | None = None) -> str | No
             payload = json.loads(response.read().decode("utf-8"))
     except (
         OSError,
+        http.client.HTTPException,
         TimeoutError,
         ValueError,
         json.JSONDecodeError,
