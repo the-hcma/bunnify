@@ -284,12 +284,24 @@ class LinksChecksTests(SimpleTestCase):
         self.assertIn("probed in this shell's environment", check.detail)
 
     def test_not_the_default_browser_and_an_old_handler_are_warnings(self) -> None:
-        checks = self._checks(_status(is_default=False, current=False))
+        checks = self._checks(
+            _status(is_default=False, current=False),
+            https_default="com.apple.Safari",
+        )
         by_id = _by_id(checks)
         self.assertEqual(by_id["links_default_browser"].state, "warn")
         self.assertIn("Default web browser", by_id["links_default_browser"].fix or "")
         self.assertEqual(by_id["links_version"].state, "warn")
         self.assertTrue(overall_ok(checks))
+
+    def test_a_default_restored_during_the_probes_is_not_reported_as_lost(
+        self,
+    ) -> None:
+        # The app probe saw "not the default", but the handlers read afterwards
+        # are Bunnify Links for both schemes: the verdict follows what was read.
+        check = _by_id(self._checks(_status(is_default=False)))["links_default_browser"]
+        self.assertEqual(check.state, "ok")
+        self.assertNotIn("skip url_rules", check.detail)
 
     def test_any_recent_log_record_is_a_failure_warning(self) -> None:
         # The app writes the log only from its error handler, and a failure

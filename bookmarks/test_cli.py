@@ -6305,11 +6305,15 @@ class ConfigUnitTests(TestCase):
 
         ours = Handlers(http=BUNDLE_ID, https=BUNDLE_ID)
         with tempfile.TemporaryDirectory() as tmp:
-            env_path = Path(tmp) / "config.toml"
-            env_path.write_text("[hosts.box]\ndefault_browser_check = false\n")
+            config = Path(tmp) / "bunnify" / "config.toml"
+            config.parent.mkdir()
+            config.write_text("[hosts.box]\ndefault_browser_check = false\n")
+            # An --env-file that says the opposite must not win over the app's.
+            env_path = Path(tmp) / "other.toml"
+            env_path.write_text("default_browser_check = true\n")
             for host, watching in (("box", "off"), ("other", "on")):
                 lines: list[str] = []
-                recorded = {"BUNNIFY_HOST": host}
+                recorded = {"BUNNIFY_HOST": host, "XDG_CONFIG_HOME": tmp}
                 with (
                     patch("app.cli.sys.platform", "darwin"),
                     patch(

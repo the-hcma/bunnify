@@ -703,10 +703,13 @@ def _log_default_browser_status(
         return
     colors = theme if theme is not None else Theme(enabled=False)
     handlers = read_handlers()
+    # The running guard reads the Links app's configuration, so report that one.
+    # Only when the app recorded no overrides does ``--env-file`` apply.
+    environ = app_environment(handler.route_env)
     current, watching = status_lines(
         handlers,
         enabled=check_enabled(
-            env_path=env_path, environ=app_environment(handler.route_env)
+            env_path=env_path if environ is None else None, environ=environ
         ),
     )
     print_fn(colors.ok(current) if handlers.ok else colors.warn(current))

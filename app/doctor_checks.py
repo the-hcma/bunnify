@@ -313,13 +313,6 @@ def _default_browser_check(
         else detect_default_browser_id(scheme="http")
     )
     http_default = bool(http_id) and str(http_id).lower() == BUNDLE_ID
-    if https_default and http_default:
-        return Check(
-            "links_default_browser",
-            "default web browser",
-            "ok",
-            "Bunnify Links handles http and https",
-        )
     https_id = (
         BUNDLE_ID
         if https_default
@@ -329,6 +322,16 @@ def _default_browser_check(
             else detect_default_browser_id(scheme="https")
         )
     )
+    # Judge from what was just read, so the verdict and the "now:" details agree
+    # even when the default changes while the doctor runs its probes.
+    https_default = bool(https_id) and str(https_id).lower() == BUNDLE_ID
+    if https_default and http_default:
+        return Check(
+            "links_default_browser",
+            "default web browser",
+            "ok",
+            "Bunnify Links handles http and https",
+        )
     now = (
         f"now: http -> {describe_handler(http_id)}, "
         f"https -> {describe_handler(https_id)}"
