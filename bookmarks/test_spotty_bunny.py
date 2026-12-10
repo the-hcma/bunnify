@@ -6226,6 +6226,10 @@ class SpottyBunnyUpdateTests(SimpleTestCase):
         self.assertIn('(POLL_INTERVAL_S, "pollDefaultBrowser:", True)', source)
         self.assertIn("_check_default_browser(only_if_due=True)", source)
         self.assertIn("_schedule_default_browser_checks(controller)", source)
+        # A refused opt-out is shown, not swallowed, and the rules are read the way
+        # the Links app reads them (with the overrides it was built with).
+        self.assertIn("outcome is Outcome.ASKED_STOP_FAILED", source)
+        self.assertIn("app_environment(handler.route_env)", source)
         # An unattended check must never take the overlay down.
         self.assertIn('logger.warning("default browser check failed"', source)
         # macOS only lets the person change the default: open Settings, switch nothing.

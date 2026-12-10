@@ -9,7 +9,6 @@ server.
 
 from __future__ import annotations
 
-import os
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -445,17 +444,10 @@ def _route_check(
 
 
 def _app_environ(env: Mapping[str, str] | None) -> dict[str, str] | None:
-    """This process's environment as the app sees it: only its recorded overrides.
+    """This process's environment as the app sees it (``None``: this shell's own)."""
+    from app.url_handler_app import app_environment
 
-    ``None`` (an app that predates the record) means this shell's own.
-    """
-    if env is None:
-        return None
-    from app.url_handler_app import ROUTE_ENV_VARS
-
-    environ = {k: v for k, v in os.environ.items() if k not in ROUTE_ENV_VARS}
-    environ.update(env)
-    return environ
+    return app_environment(env)
 
 
 def _fallback_check(env: Mapping[str, str] | None) -> Check:

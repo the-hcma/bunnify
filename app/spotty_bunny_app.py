@@ -126,9 +126,11 @@ from app.default_browser_guard import (
     SETTINGS_URL,
     Choice,
     Handlers,
+    Outcome,
     choice_for_button,
     question,
     run_check,
+    url_rules_configured,
 )
 from app.github_complete import (
     bootstrap_github_completion_cache,
@@ -257,6 +259,7 @@ from app.spotty_bunny_update import (
 from app.url_handler_app import (
     DEFAULT_RESTORED_MESSAGE,
     MANUAL_DEFAULT_HINT,
+    app_environment,
     handler_app_path,
     handler_status,
     release_default_browser,
@@ -1650,12 +1653,25 @@ def _open_default_browser_settings() -> None:
 def _check_default_browser(*, only_if_due: bool = False) -> None:
     """Run one default-browser check; it must never take the overlay down."""
     try:
-        run_check(
+        handler = handler_status(check_bunnify=False)
+        outcome = run_check(
             only_if_due=only_if_due,
-            installed=handler_status(check_bunnify=False).installed,
+            installed=handler.installed,
+            # The Links app reads its rules with the overrides it was built with
+            # (for example BUNNIFY_HOST), which this login agent does not inherit.
+            rules_configured=partial(
+                url_rules_configured, environ=app_environment(handler.route_env)
+            ),
             ask=_ask_default_browser_changed,
             open_settings=_open_default_browser_settings,
         )
+        if outcome is Outcome.ASKED_STOP_FAILED:
+            _show_notice(
+                "Could not save your choice",
+                "Bunnify could not write config.toml, so it will keep checking the "
+                "default web browser and may ask again tomorrow. To turn the check "
+                "off yourself, set default_browser_check = false in config.toml.",
+            )
     except Exception:
         logger.warning("default browser check failed", exc_info=True)
 

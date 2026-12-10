@@ -824,3 +824,31 @@ class SafariInstalledTests(SimpleTestCase):
             present.mkdir()
             self.assertTrue(safari_installed((Path(tmp) / "gone.app", present)))
             self.assertFalse(safari_installed((Path(tmp) / "gone.app",)))
+
+
+class AppEnvironmentTests(SimpleTestCase):
+    def test_an_app_that_predates_the_record_uses_this_processs_environment(
+        self,
+    ) -> None:
+        from app.url_handler_app import app_environment
+
+        self.assertIsNone(app_environment(None))
+
+    def test_only_the_recorded_overrides_reach_the_app(self) -> None:
+        from app.url_handler_app import app_environment
+
+        with mock.patch.dict(
+            "os.environ",
+            {"BUNNIFY_HOST": "login-agent", "XDG_DATA_HOME": "/x", "PATH": "/bin"},
+            clear=True,
+        ):
+            environ = app_environment({"BUNNIFY_HOST": "work"})
+        self.assertEqual(environ, {"PATH": "/bin", "BUNNIFY_HOST": "work"})
+
+    def test_an_empty_record_drops_every_override_of_this_process(self) -> None:
+        from app.url_handler_app import app_environment
+
+        with mock.patch.dict(
+            "os.environ", {"BUNNIFY_HOST": "login-agent", "PATH": "/bin"}, clear=True
+        ):
+            self.assertEqual(app_environment({}), {"PATH": "/bin"})
