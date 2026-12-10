@@ -76,6 +76,8 @@ def links_checks(
     run: RunFn | None = None,
     status: HandlerStatus | None = None,
     http_default_id: Callable[[], str | None] | None = None,
+    https_default_id: Callable[[], str | None] | None = None,
+    watch_enabled: Callable[[], bool] | None = None,
     profile_count: Callable[[], int | None] | None = None,
     profile_facts: Callable[[], Mapping[str, BrowserFacts]] | None = None,
     current_env: Mapping[str, str] | None = None,
@@ -87,7 +89,9 @@ def links_checks(
     is a ready :class:`~app.url_handler_app.HandlerStatus` (a test seam), and
     *profile_count* returns how many browser profiles there are (``None`` when
     that cannot be told), *profile_facts* what is known about each installed
-    browser's profiles, and *current_env* this shell's environment.
+    browser's profiles, *https_default_id* the current ``https`` handler,
+    *watch_enabled* whether the periodic default-browser check is on, and
+    *current_env* this shell's environment.
     """
     from app.url_handler_app import HANDLER_VERSION, handler_status
     from app.url_handler_app import probe_run as default_run
@@ -178,7 +182,10 @@ def links_checks(
         checks.append(_route_check(handler.bunnify, runner, handler.route_env))
     checks.append(_fallback_check(handler.route_env))
     checks.extend(profile_results)
-    checks.append(_default_browser_check(handler.is_default, http_default_id))
+    checks.append(
+        _default_browser_check(handler.is_default, http_default_id, https_default_id)
+    )
+    checks.append(_default_browser_watch_check(watch_enabled))
     checks.append(_log_check(log_path or _links_log_path(home)))
     return checks
 
@@ -289,10 +296,13 @@ def _browser_profile_count(home: Path | None) -> int | None:
 
 
 def _default_browser_check(
-    https_default: bool, http_default_id: Callable[[], str | None] | None
+    https_default: bool,
+    http_default_id: Callable[[], str | None] | None,
+    https_default_id: Callable[[], str | None] | None = None,
 ) -> Check:
     """Both ``http`` and ``https`` must go to Bunnify Links, or some links skip it."""
     from app.browser_launch import detect_default_browser_id
+    from app.default_browser_guard import describe_handler
     from app.url_handler_app import BUNDLE_ID
 
     http_id = (
@@ -308,6 +318,19 @@ def _default_browser_check(
             "ok",
             "Bunnify Links handles http and https",
         )
+    https_id = (
+        BUNDLE_ID
+        if https_default
+        else (
+            https_default_id()
+            if https_default_id is not None
+            else detect_default_browser_id(scheme="https")
+        )
+    )
+    now = (
+        f"now: http -> {describe_handler(http_id)}, "
+        f"https -> {describe_handler(https_id)}"
+    )
     fix = "System Settings > Desktop & Dock > Default web browser > Bunnify Links"
     if https_default:
         return Check(
@@ -315,15 +338,38 @@ def _default_browser_check(
             "default web browser",
             "warn",
             f"https goes to Bunnify Links but http goes to {http_id or 'another app'}, "
-            "so http links skip url_rules",
+            f"so http links skip url_rules ({now})",
             fix,
         )
     return Check(
         "links_default_browser",
         "default web browser",
         "warn",
-        "Bunnify Links is not the default, so clicked links skip url_rules",
+        f"Bunnify Links is not the default, so clicked links skip url_rules ({now})",
         fix,
+    )
+
+
+def _default_browser_watch_check(
+    watch_enabled: Callable[[], bool] | None,
+) -> Check:
+    """Whether Spotty Bunny asks when another app takes the default over."""
+    from app.default_browser_guard import CHECK_KEY, check_enabled
+
+    label = "default browser check"
+    if (watch_enabled or check_enabled)():
+        return Check(
+            "links_default_browser_watch",
+            label,
+            "ok",
+            "on: a running Spotty Bunny asks at login and daily if "
+            "another app takes over (only when you use the routing)",
+        )
+    return Check(
+        "links_default_browser_watch",
+        label,
+        "skip",
+        f"off on this host ({CHECK_KEY} = false in config.toml)",
     )
 
 

@@ -23,14 +23,21 @@ from .models import Bookmark
 _github_release_patcher = patch(
     "app.cli._github_latest_release_version", return_value=None
 )
+_no_links_app_patcher = patch(
+    "app.url_handler_app.handler_status",
+    return_value=MagicMock(installed=False),
+)
 
 
 def setUpModule() -> None:
     # `bunnify upgrade` asks GitHub for the latest release; never reach the network.
     _github_release_patcher.start()
+    # `bunnify status` also reads the Links app; never the developer's real one.
+    _no_links_app_patcher.start()
 
 
 def tearDownModule() -> None:
+    _no_links_app_patcher.stop()
     _github_release_patcher.stop()
 
 
@@ -6236,6 +6243,71 @@ class ConfigUnitTests(TestCase):
                     result = CliRunner().invoke(main, args)
                     self.assertEqual(result.exit_code, 0, result.output)
                     self.assertIn("mode: remote", result.output)
+
+    def test_status_reports_the_default_browser_when_the_links_app_is_installed(
+        self,
+    ) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from app.cli import _log_default_browser_status
+        from app.default_browser_guard import Handlers
+        from app.url_handler_app import BUNDLE_ID
+
+        edge = Handlers(http=None, https="com.microsoft.edgemac")
+        ours = Handlers(http=BUNDLE_ID, https=BUNDLE_ID)
+        cases = (
+            (ours, None, "default_browser: Bunnify Links (http and https)", "on"),
+            (
+                edge,
+                None,
+                "default_browser: not Bunnify Links "
+                "(http -> the system default, https -> com.microsoft.edgemac)",
+                "on",
+            ),
+            (ours, "default_browser_check = false\n", None, "off"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for handlers, config, first, watching in cases:
+                env_path = Path(tmp) / "config.toml"
+                env_path.unlink(missing_ok=True)
+                if config is not None:
+                    env_path.write_text(config)
+                lines: list[str] = []
+                with (
+                    patch("app.cli.sys.platform", "darwin"),
+                    patch(
+                        "app.url_handler_app.handler_status",
+                        return_value=MagicMock(installed=True),
+                    ),
+                    patch(
+                        "app.default_browser_guard.read_handlers",
+                        return_value=handlers,
+                    ),
+                ):
+                    _log_default_browser_status(
+                        print_fn=lines.append, env_path=env_path
+                    )
+                self.assertEqual(len(lines), 2)
+                if first is not None:
+                    self.assertEqual(lines[0], first)
+                self.assertEqual(lines[1], f"default_browser_check: {watching}")
+
+    def test_status_says_nothing_without_the_links_app_or_off_macos(self) -> None:
+        from app.cli import _log_default_browser_status
+
+        lines: list[str] = []
+        with patch("app.cli.sys.platform", "darwin"):
+            _log_default_browser_status(print_fn=lines.append)
+        with (
+            patch("app.cli.sys.platform", "linux"),
+            patch(
+                "app.url_handler_app.handler_status",
+                return_value=MagicMock(installed=True),
+            ),
+        ):
+            _log_default_browser_status(print_fn=lines.append)
+        self.assertEqual(lines, [])
 
     def test_base_url_prepends_http_scheme(self) -> None:
         from app.config import resolve_base_url

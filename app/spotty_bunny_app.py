@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -118,6 +119,17 @@ from app.cli import open_url
 from app.client import fetch_key_entries, fetch_suggestions
 from app.coherence import ServerSkew, spotty_self_stale
 from app.config import load_spotty_bunny_hotkey, resolve_base_url
+from app.default_browser_guard import (
+    BUTTONS_IN_ORDER,
+    FIRST_CHECK_DELAY_S,
+    POLL_INTERVAL_S,
+    SETTINGS_URL,
+    Choice,
+    Handlers,
+    choice_for_button,
+    question,
+    run_check,
+)
 from app.github_complete import (
     bootstrap_github_completion_cache,
     can_offer_gh_install,
@@ -246,6 +258,7 @@ from app.url_handler_app import (
     DEFAULT_RESTORED_MESSAGE,
     MANUAL_DEFAULT_HINT,
     handler_app_path,
+    handler_status,
     release_default_browser,
 )
 from app.version import get_build_info
@@ -344,6 +357,14 @@ class SpottyBunnyController(NSObject):
     def checkEventTapHealth_(self, _timer) -> None:
         """Periodic timer: re-enable or reinstall a stale CGEventTap."""
         _check_event_tap_health(self)
+
+    def checkDefaultBrowser_(self, _timer) -> None:
+        """One-shot timer after launch: check the default web browser now."""
+        _check_default_browser()
+
+    def pollDefaultBrowser_(self, _timer) -> None:
+        """Hourly tick: check the default web browser when a day has passed."""
+        _check_default_browser(only_if_due=True)
 
     def checkForUpdates_(self, _sender) -> None:
         """Force an immediate PyPI/server check, bypassing the daily cache.
@@ -1469,6 +1490,7 @@ def run_spotty_bunny_app() -> int:
     reset_reinstall_failures()
     _register_wake_observer(controller)
     _schedule_tap_health_checks(controller)
+    _schedule_default_browser_checks(controller)
     logger.info("event loop starting (MachSignals SIGINT → NSApp.stop_)")
     # AppHelper.runEventLoop() skips Mach SIGINT when NSApp already exists.
     MachSignals.signal(signal.SIGINT, _quit_on_sigint)
@@ -1603,6 +1625,39 @@ def _show_notice(title: str, text: str) -> None:
     alert.setInformativeText_(text)
     alert.addButtonWithTitle_("OK")
     alert.runModal()
+
+
+def _ask_default_browser_changed(handlers: Handlers) -> Choice:
+    """Ask whether the person changed the default web browser on purpose."""
+    title, text = question(handlers)
+    alert = NSAlert.alloc().init()
+    alert.setAlertStyle_(NSAlertStyleWarning)
+    alert.setMessageText_(title)
+    alert.setInformativeText_(text)
+    for button_title, _choice in BUTTONS_IN_ORDER:
+        alert.addButtonWithTitle_(button_title)
+    return choice_for_button(int(alert.runModal()) - int(NSAlertFirstButtonReturn))
+
+
+def _open_default_browser_settings() -> None:
+    """Open System Settings; macOS asks the person to confirm the change itself."""
+    try:
+        subprocess.run(["/usr/bin/open", SETTINGS_URL], check=False, timeout=10)
+    except OSError, subprocess.SubprocessError:
+        logger.warning("could not open System Settings", exc_info=True)
+
+
+def _check_default_browser(*, only_if_due: bool = False) -> None:
+    """Run one default-browser check; it must never take the overlay down."""
+    try:
+        run_check(
+            only_if_due=only_if_due,
+            installed=handler_status(check_bunnify=False).installed,
+            ask=_ask_default_browser_changed,
+            open_settings=_open_default_browser_settings,
+        )
+    except Exception:
+        logger.warning("default browser check failed", exc_info=True)
 
 
 def _confirm_install_gh() -> bool:
@@ -2052,6 +2107,21 @@ def _schedule_tap_health_checks(controller: SpottyBunnyController) -> None:
             True,
         )
     )
+
+
+def _schedule_default_browser_checks(controller: SpottyBunnyController) -> None:
+    """Check once shortly after the overlay starts (login), then when due."""
+    for interval, selector, repeats in (
+        (FIRST_CHECK_DELAY_S, "checkDefaultBrowser:", False),
+        (POLL_INTERVAL_S, "pollDefaultBrowser:", True),
+    ):
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            interval,
+            controller,
+            selector,
+            None,
+            repeats,
+        )
 
 
 def _teardown_event_tap(controller: SpottyBunnyController) -> None:

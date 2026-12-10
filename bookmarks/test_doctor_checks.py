@@ -68,6 +68,8 @@ class LinksChecksTests(SimpleTestCase):
         run=_run_ok,  # noqa: ANN001
         log: str | None = None,
         http_default: str | None = BUNDLE_ID,
+        https_default: str | None = BUNDLE_ID,
+        watch_enabled: bool = True,
         rules: list | None = None,
         has_default: bool = True,
         profile_count=lambda: None,  # noqa: ANN001 - never read the real browsers
@@ -89,6 +91,8 @@ class LinksChecksTests(SimpleTestCase):
                     run=run,
                     log_path=log_path,
                     http_default_id=lambda: http_default,
+                    https_default_id=lambda: https_default,
+                    watch_enabled=lambda: watch_enabled,
                     profile_count=profile_count,
                     profile_facts=profile_facts,
                     current_env={},  # never this shell's real overrides
@@ -120,6 +124,7 @@ class LinksChecksTests(SimpleTestCase):
                 "links_env",
                 "links_profile_access",
                 "links_default_browser",
+                "links_default_browser_watch",
                 "links_log",
             ],
         )
@@ -341,6 +346,32 @@ class LinksChecksTests(SimpleTestCase):
         ]
         self.assertEqual(neither.state, "warn")
 
+    def test_a_mismatch_reports_the_current_handlers(self) -> None:
+        check = _by_id(
+            self._checks(
+                _status(is_default=False),
+                http_default=None,
+                https_default="com.microsoft.edgemac",
+            )
+        )["links_default_browser"]
+        self.assertEqual(check.state, "warn")
+        self.assertIn(
+            "now: http -> the system default, https -> com.microsoft.edgemac",
+            check.detail,
+        )
+
+    def test_the_default_browser_check_is_reported_on_or_off(self) -> None:
+        on = _by_id(self._checks(_status(), watch_enabled=True))[
+            "links_default_browser_watch"
+        ]
+        self.assertEqual(on.state, "ok")
+        self.assertIn("a running Spotty Bunny asks at login and daily", on.detail)
+        off = _by_id(self._checks(_status(), watch_enabled=False))[
+            "links_default_browser_watch"
+        ]
+        self.assertEqual(off.state, "skip")
+        self.assertIn("default_browser_check = false", off.detail)
+
 
 class FallbackCheckTests(SimpleTestCase):
     def _fallback(self, *, default, rules=None, env=None, installed="/A/x.app"):  # noqa: ANN001
@@ -552,6 +583,8 @@ class ProfileFactsBeforeRouteProbeTests(SimpleTestCase):
                     run=run,
                     log_path=Path(tmp) / "none.log",
                     http_default_id=lambda: BUNDLE_ID,
+                    https_default_id=lambda: BUNDLE_ID,
+                    watch_enabled=lambda: True,
                     profile_count=lambda: None,
                     profile_facts=facts,
                     current_env={},
