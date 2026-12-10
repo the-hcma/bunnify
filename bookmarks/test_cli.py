@@ -6278,7 +6278,7 @@ class ConfigUnitTests(TestCase):
                     patch("app.cli.sys.platform", "darwin"),
                     patch(
                         "app.url_handler_app.handler_status",
-                        return_value=MagicMock(installed=True),
+                        return_value=MagicMock(installed=True, route_env=None),
                     ),
                     patch(
                         "app.default_browser_guard.read_handlers",
@@ -6292,6 +6292,39 @@ class ConfigUnitTests(TestCase):
                 if first is not None:
                     self.assertEqual(lines[0], first)
                 self.assertEqual(lines[1], f"default_browser_check: {watching}")
+
+    def test_status_reads_the_check_setting_with_the_links_apps_environment(
+        self,
+    ) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from app.cli import _log_default_browser_status
+        from app.default_browser_guard import Handlers
+        from app.url_handler_app import BUNDLE_ID
+
+        ours = Handlers(http=BUNDLE_ID, https=BUNDLE_ID)
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / "config.toml"
+            env_path.write_text("[hosts.box]\ndefault_browser_check = false\n")
+            for host, watching in (("box", "off"), ("other", "on")):
+                lines: list[str] = []
+                recorded = {"BUNNIFY_HOST": host}
+                with (
+                    patch("app.cli.sys.platform", "darwin"),
+                    patch(
+                        "app.url_handler_app.handler_status",
+                        return_value=MagicMock(installed=True, route_env=recorded),
+                    ),
+                    patch(
+                        "app.default_browser_guard.read_handlers",
+                        return_value=ours,
+                    ),
+                ):
+                    _log_default_browser_status(
+                        print_fn=lines.append, env_path=env_path
+                    )
+                self.assertEqual(lines[1], f"default_browser_check: {watching}", host)
 
     def test_status_says_nothing_without_the_links_app_or_off_macos(self) -> None:
         from app.cli import _log_default_browser_status

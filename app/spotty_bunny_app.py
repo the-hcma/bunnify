@@ -130,7 +130,6 @@ from app.default_browser_guard import (
     choice_for_button,
     question,
     run_check,
-    url_rules_configured,
 )
 from app.github_complete import (
     bootstrap_github_completion_cache,
@@ -1654,14 +1653,13 @@ def _check_default_browser(*, only_if_due: bool = False) -> None:
     """Run one default-browser check; it must never take the overlay down."""
     try:
         handler = handler_status(check_bunnify=False)
+        # The Links app reads its config with the overrides it was built with
+        # (for example BUNNIFY_HOST), which this login agent does not inherit.
+        environ = app_environment(handler.route_env)
         outcome = run_check(
             only_if_due=only_if_due,
             installed=handler.installed,
-            # The Links app reads its rules with the overrides it was built with
-            # (for example BUNNIFY_HOST), which this login agent does not inherit.
-            rules_configured=partial(
-                url_rules_configured, environ=app_environment(handler.route_env)
-            ),
+            environ=environ,
             ask=_ask_default_browser_changed,
             open_settings=_open_default_browser_settings,
         )

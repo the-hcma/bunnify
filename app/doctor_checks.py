@@ -13,6 +13,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -184,7 +185,9 @@ def links_checks(
     checks.append(
         _default_browser_check(handler.is_default, http_default_id, https_default_id)
     )
-    checks.append(_default_browser_watch_check(watch_enabled))
+    checks.append(
+        _default_browser_watch_check(watch_enabled, _app_environ(handler.route_env))
+    )
     checks.append(_log_check(log_path or _links_log_path(home)))
     return checks
 
@@ -351,12 +354,13 @@ def _default_browser_check(
 
 def _default_browser_watch_check(
     watch_enabled: Callable[[], bool] | None,
+    environ: dict[str, str] | None = None,
 ) -> Check:
     """Whether Spotty Bunny asks when another app takes the default over."""
     from app.default_browser_guard import CHECK_KEY, check_enabled
 
     label = "default browser check"
-    if (watch_enabled or check_enabled)():
+    if (watch_enabled or partial(check_enabled, environ=environ))():
         return Check(
             "links_default_browser_watch",
             label,

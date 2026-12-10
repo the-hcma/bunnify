@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -279,6 +280,7 @@ def run_check(
     state_path: Path | None = None,
     now: float | None = None,
     only_if_due: bool = False,
+    environ: dict[str, str] | None = None,
 ) -> Outcome:
     """Check the handlers once and ask the person if Bunnify Links lost them.
 
@@ -289,12 +291,15 @@ def run_check(
     a refused write of the saved state. Answering "changed on purpose" writes
     ``config.toml``, and when that cannot be written or parsed the answer is not
     saved (``ASKED_STOP_FAILED``) and the person is asked again after a day.
+    *environ* is the environment the Links app routes with (``None``: this
+    process's own); the setting, the opt-out write, the rules and the saved
+    state all use it, so they agree with what ``bunnify route`` sees.
     """
-    if not (enabled or check_enabled)():
+    if not (enabled or partial(check_enabled, environ=environ))():
         return Outcome.DISABLED
     if not installed:
         return Outcome.NOT_INSTALLED
-    path = state_path if state_path is not None else default_state_path()
+    path = state_path if state_path is not None else default_state_path(environ=environ)
     moment = time.time() if now is None else now
     state = _load_state(path)
     if only_if_due and not check_is_due(state, now=moment):
@@ -317,7 +322,8 @@ def run_check(
     )
     if not uses_routing(
         was_default=state.was_default,
-        rules_configured=rules_configured or url_rules_configured,
+        rules_configured=rules_configured
+        or partial(url_rules_configured, environ=environ),
     ):
         _save_state(path, state)
         return Outcome.UNUSED
@@ -341,7 +347,7 @@ def run_check(
         return Outcome.ASKED_RESTORE
     if choice is Choice.CHANGED_ON_PURPOSE:
         try:
-            (stop_checking or disable_check)()
+            (stop_checking or partial(disable_check, environ=environ))()
         except OSError, ValueError:
             return Outcome.ASKED_STOP_FAILED
         return Outcome.ASKED_STOPPED

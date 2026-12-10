@@ -348,6 +348,39 @@ class RunCheckTests(TestCase):
             self.assertEqual(recorder.stopped, 1)
             self.assertEqual(recorder.settings_opened, 0)
 
+    def test_the_app_environment_decides_the_setting_and_where_the_opt_out_goes(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            environ = {"BUNNIFY_HOST": "box", "XDG_CONFIG_HOME": tmp}
+            path = Path(tmp) / "state.json"
+            write_state(path, GuardState(was_default=True))
+            recorder = _Recorder(Choice.CHANGED_ON_PURPOSE)
+            outcome = run_check(
+                installed=True,
+                ask=recorder.ask,
+                open_settings=recorder.open_settings,
+                handlers=lambda: EDGE,
+                state_path=path,
+                now=1_000_000.0,
+                environ=environ,
+            )
+            self.assertEqual(outcome, Outcome.ASKED_STOPPED)
+            self.assertFalse(check_enabled(environ=environ))
+            self.assertIn(
+                "[hosts.box]", (Path(tmp) / "bunnify" / "config.toml").read_text()
+            )
+            again = run_check(
+                installed=True,
+                ask=recorder.ask,
+                open_settings=recorder.open_settings,
+                handlers=lambda: EDGE,
+                state_path=path,
+                now=2_000_000.0,
+                environ=environ,
+            )
+            self.assertEqual(again, Outcome.DISABLED)
+
     def test_later_asks_again_only_after_the_interval(self) -> None:
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "state.json"

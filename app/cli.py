@@ -696,13 +696,19 @@ def _log_default_browser_status(
     if sys.platform != "darwin":
         return
     from app.default_browser_guard import check_enabled, read_handlers, status_lines
-    from app.url_handler_app import handler_status
+    from app.url_handler_app import app_environment, handler_status
 
-    if not handler_status(check_bunnify=False).installed:
+    handler = handler_status(check_bunnify=False)
+    if not handler.installed:
         return
     colors = theme if theme is not None else Theme(enabled=False)
     handlers = read_handlers()
-    current, watching = status_lines(handlers, enabled=check_enabled(env_path=env_path))
+    current, watching = status_lines(
+        handlers,
+        enabled=check_enabled(
+            env_path=env_path, environ=app_environment(handler.route_env)
+        ),
+    )
     print_fn(colors.ok(current) if handlers.ok else colors.warn(current))
     print_fn(watching)
 

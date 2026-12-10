@@ -69,7 +69,7 @@ class LinksChecksTests(SimpleTestCase):
         log: str | None = None,
         http_default: str | None = BUNDLE_ID,
         https_default: str | None = BUNDLE_ID,
-        watch_enabled: bool = True,
+        watch_enabled: bool | None = True,
         rules: list | None = None,
         has_default: bool = True,
         profile_count=lambda: None,  # noqa: ANN001 - never read the real browsers
@@ -92,7 +92,9 @@ class LinksChecksTests(SimpleTestCase):
                     log_path=log_path,
                     http_default_id=lambda: http_default,
                     https_default_id=lambda: https_default,
-                    watch_enabled=lambda: watch_enabled,
+                    watch_enabled=(
+                        None if watch_enabled is None else lambda: watch_enabled
+                    ),
                     profile_count=profile_count,
                     profile_facts=profile_facts,
                     current_env={},  # never this shell's real overrides
@@ -371,6 +373,26 @@ class LinksChecksTests(SimpleTestCase):
         ]
         self.assertEqual(off.state, "skip")
         self.assertIn("default_browser_check = false", off.detail)
+
+    def test_the_check_setting_is_read_with_the_links_apps_recorded_environment(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            config = Path(tmp) / "bunnify" / "config.toml"
+            config.parent.mkdir()
+            config.write_text(
+                "[hosts.box]\ndefault_browser_check = false\n", encoding="utf-8"
+            )
+            recorded = {"BUNNIFY_HOST": "box", "XDG_CONFIG_HOME": tmp}
+            off = _by_id(self._checks(_status(route_env=recorded), watch_enabled=None))[
+                "links_default_browser_watch"
+            ]
+            elsewhere = {"BUNNIFY_HOST": "other", "XDG_CONFIG_HOME": tmp}
+            on = _by_id(self._checks(_status(route_env=elsewhere), watch_enabled=None))[
+                "links_default_browser_watch"
+            ]
+        self.assertEqual(off.state, "skip")
+        self.assertEqual(on.state, "ok")
 
 
 class FallbackCheckTests(SimpleTestCase):
