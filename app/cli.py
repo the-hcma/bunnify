@@ -85,6 +85,8 @@ from app.pipx_install import (
     pipx_bunnify_path,
     pipx_vcs_install_spec,
 )
+from app.pypi import github_latest_release_version as _github_latest_release_version
+from app.pypi import pypi_cache_lag_notice as _pypi_cache_lag_notice
 from app.pypi import pypi_latest_version as _pypi_latest_version
 from app.theme import Theme, stdout_color_enabled
 from app.usage import format_key_usage_lines
@@ -832,6 +834,11 @@ def run_upgrade(
         )
     elif pypi_version is not None:
         log(f"To:   {pypi_version} (PyPI latest; commit confirmed after upgrade)")
+        lag_notice = _pypi_cache_lag_notice(
+            pypi_version, _github_latest_release_version()
+        )
+        if lag_notice is not None:
+            log(colors.warn(lag_notice))
     else:
         log("To:   (querying PyPI failed; will show the pipx app after upgrade)")
 

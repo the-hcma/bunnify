@@ -6141,6 +6141,58 @@ class SpottyBunnyUpdateTests(SimpleTestCase):
         latest = pypi_latest_version(urlopen=lambda *_a, **_k: _Response())
         self.assertEqual(latest, "1.2.3")
 
+    def test_github_latest_release_version_reads_the_tag(self) -> None:
+        from app.pypi import github_latest_release_version
+
+        def respond(tag: bytes):
+            class _Response:
+                def __enter__(self) -> _Response:
+                    return self
+
+                def __exit__(self, *_exc: object) -> None:
+                    return None
+
+                def read(self) -> bytes:
+                    return b'{"tag_name": "' + tag + b'"}'
+
+            return _Response()
+
+        self.assertEqual(
+            github_latest_release_version(
+                urlopen=lambda *_a, **_k: respond(b"bunnify-v1.6.2")
+            ),
+            "1.6.2",
+        )
+        self.assertEqual(
+            github_latest_release_version(urlopen=lambda *_a, **_k: respond(b"v2.0.0")),
+            "2.0.0",
+        )
+        self.assertIsNone(
+            github_latest_release_version(urlopen=lambda *_a, **_k: respond(b"nightly"))
+        )
+
+    def test_github_latest_release_version_is_none_on_network_failure(self) -> None:
+        from app.pypi import github_latest_release_version
+
+        def fail(*_a: object, **_k: object) -> None:
+            raise OSError("offline")
+
+        self.assertIsNone(github_latest_release_version(urlopen=fail))
+
+    def test_pypi_cache_lag_notice_only_when_github_is_ahead(self) -> None:
+        from app.pypi import pypi_cache_lag_notice
+
+        notice = pypi_cache_lag_notice("1.6.1", "1.6.2")
+        assert notice is not None
+        self.assertIn("GitHub has release 1.6.2, but PyPI still lists 1.6.1", notice)
+        self.assertIn("15 minutes", notice)
+        self.assertIn("not published to PyPI yet", notice)
+        self.assertIsNone(pypi_cache_lag_notice("1.6.2", "1.6.2"))
+        self.assertIsNone(pypi_cache_lag_notice("1.6.2", "1.6.1"))
+        self.assertIsNone(pypi_cache_lag_notice("1.6.2", None))
+        self.assertIsNone(pypi_cache_lag_notice(None, "1.6.2"))
+        self.assertIsNone(pypi_cache_lag_notice("bogus", "1.6.2"))
+
     def test_read_cached_update_status_malformed_cache(self) -> None:
         from app.spotty_bunny_update import read_cached_update_status
 

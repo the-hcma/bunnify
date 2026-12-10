@@ -20,6 +20,19 @@ from app.server_agent import ServerOrigin
 
 from .models import Bookmark
 
+_github_release_patcher = patch(
+    "app.cli._github_latest_release_version", return_value=None
+)
+
+
+def setUpModule() -> None:
+    # `bunnify upgrade` asks GitHub for the latest release; never reach the network.
+    _github_release_patcher.start()
+
+
+def tearDownModule() -> None:
+    _github_release_patcher.stop()
+
 
 def _healthy_status(
     *,
@@ -4726,6 +4739,41 @@ class ConfigUnitTests(TestCase):
         self.assertEqual(run.call_args.args[0], ["/usr/bin/pipx", "upgrade", "bunnify"])
         refresh_agents.assert_called_once()
         self.assertTrue(refresh_agents.call_args.kwargs["include_spotty"])
+
+    def test_upgrade_warns_when_pypi_lags_the_github_release(self) -> None:
+        import subprocess
+        from pathlib import Path
+
+        from app.cli import main
+
+        completed = subprocess.CompletedProcess(
+            ["pipx", "upgrade", "bunnify"], 0, "", ""
+        )
+        with (
+            patch("app.cli.sys.platform", "darwin"),
+            patch("app.cli.is_source_checkout", return_value=True),
+            patch("app.cli.shutil.which", return_value="/usr/bin/pipx"),
+            patch("app.cli.macos_extra_installed", return_value=False),
+            patch("app.cli._pypi_latest_version", return_value="0.5.0"),
+            patch("app.cli._github_latest_release_version", return_value="0.5.1"),
+            patch(
+                "app.cli._pipx_bunnify_path",
+                return_value=Path("/Users/me/.local/bin/bunnify"),
+            ),
+            patch(
+                "app.cli._read_executable_build",
+                side_effect=["0.5.0 (oldoldoldold)", "0.5.0 (oldoldoldold)"],
+            ),
+            patch("app.cli.subprocess.run", return_value=completed),
+            patch("app.cli._refresh_macos_launch_agents"),
+        ):
+            result = CliRunner().invoke(main, ["upgrade"])
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn(
+            "GitHub has release 0.5.1, but PyPI still lists 0.5.0", result.output
+        )
+        self.assertIn("not published to PyPI yet", result.output)
 
     def test_upgrade_refreshes_the_agents_in_the_upgraded_binary(self) -> None:
         """The refresh runs in the new install, not with modules loaded pre-upgrade."""
