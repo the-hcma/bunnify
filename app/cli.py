@@ -1656,7 +1656,8 @@ def _prompt_local_port(
             except ValueError:
                 log(colors.warn(f"Invalid port: {stripped!r}. Try again."))
                 continue
-        assert port is not None
+        if port is None:
+            raise RuntimeError("port prompt produced no value")
         if port == 0:
             log(colors.dim("Using an OS-assigned ephemeral port (0)."))
             return 0

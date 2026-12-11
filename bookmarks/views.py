@@ -79,7 +79,9 @@ def search_redirect(request: HttpRequest) -> HttpResponse:
             return HttpResponseNotFound(content=result.error)
         return HttpResponse(result.error or "Resolve failed", status=400)
 
-    assert result.url is not None
+    if result.url is None:
+        # Unreachable while ``ok`` implies a URL; an assert would vanish under -O.
+        raise RuntimeError("resolve succeeded without a URL")
     if result.kind == "special":
         logger.info("Redirecting to special page for key=%r", result.key)
         return redirect(result.url)
@@ -323,7 +325,8 @@ def api_resolve(request: HttpRequest) -> JsonResponse:
             status=status,
         )
 
-    assert result.url is not None
+    if result.url is None:
+        raise RuntimeError("resolve succeeded without a URL")
     payload: dict[str, object] = {
         "ok": True,
         "url": _absolute_resolve_url(request, result.url),

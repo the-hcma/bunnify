@@ -1865,7 +1865,8 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
         reset_reinstall_failures()
         return
     logger.warning("event tap health check: tap disabled; re-enabling")
-    assert tap is not None
+    if tap is None:
+        raise RuntimeError("event tap health check ran without a tap")
     CGEventTapEnable(tap, True)
     if _event_tap_enabled(tap):
         try_write_spotty_bunny_health(tap=TAP_STATE_OK)
