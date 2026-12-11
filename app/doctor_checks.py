@@ -338,8 +338,8 @@ def _default_browser_check(
             "links_default_browser",
             "default web browser",
             "warn",
-            f"https goes to Bunnify Links but http goes to {http_id or 'another app'}, "
-            f"so http links skip url_rules ({now})",
+            "https goes to Bunnify Links but http goes to "
+            f"{describe_handler(http_id)}, so http links skip url_rules ({now})",
             fix,
         )
     return Check(

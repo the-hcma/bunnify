@@ -310,7 +310,7 @@ class LinksChecksTests(SimpleTestCase):
             self._checks(_status(is_default=True), https_default="com.apple.Safari")
         )["links_default_browser"]
         self.assertEqual(check.state, "warn")
-        self.assertIn("https -> com.apple.Safari", check.detail)
+        self.assertIn("https -> Safari", check.detail)
 
     def test_any_recent_log_record_is_a_failure_warning(self) -> None:
         # The app writes the log only from its error handler, and a failure
@@ -363,7 +363,7 @@ class LinksChecksTests(SimpleTestCase):
             "links_default_browser"
         ]
         self.assertEqual(check.state, "warn")
-        self.assertIn("http goes to com.apple.safari", check.detail)
+        self.assertIn("http goes to Safari", check.detail)
         neither = _by_id(self._checks(_status(is_default=False), http_default=None))[
             "links_default_browser"
         ]
@@ -379,7 +379,7 @@ class LinksChecksTests(SimpleTestCase):
         )["links_default_browser"]
         self.assertEqual(check.state, "warn")
         self.assertIn(
-            "now: http -> the system default, https -> com.microsoft.edgemac",
+            "now: http -> the system default, https -> Edge",
             check.detail,
         )
 

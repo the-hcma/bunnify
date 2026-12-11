@@ -14,6 +14,7 @@ from app.default_browser_guard import (
     GuardState,
     Handlers,
     Outcome,
+    browser_name,
     check_enabled,
     check_is_due,
     choice_for_button,
@@ -86,7 +87,7 @@ class HandlersTests(TestCase):
     def test_describe_names_a_missing_handler(self) -> None:
         self.assertEqual(
             EDGE.describe(),
-            "http -> the system default, https -> com.microsoft.edgemac",
+            "http -> the system default, https -> Edge",
         )
 
     def test_read_handlers_looks_up_each_scheme(self) -> None:
@@ -456,14 +457,48 @@ class RunCheckTests(TestCase):
 
 
 class QuestionTests(TestCase):
-    def test_question_names_the_handlers_and_the_settings_path(self) -> None:
-        title, text = question(EDGE)
+    def test_question_names_the_browser_that_took_over(self) -> None:
+        both = Handlers(http="com.microsoft.edgemac", https="com.microsoft.edgemac")
+        title, text = question(both)
         self.assertIn("no longer your default web browser", title)
-        self.assertIn("com.microsoft.edgemac", text)
-        self.assertIn("http -> the system default", text)
-        self.assertNotIn("no handler", text)
+        self.assertIn("Links now go to Edge, so clicked links skip", text)
+        self.assertNotIn("com.microsoft.edgemac", text)
         self.assertIn("on purpose", text)
         self.assertIn("Desktop & Dock > Default web browser", text)
+
+    def test_question_names_each_scheme_when_they_differ(self) -> None:
+        _title, text = question(EDGE)
+        self.assertIn("http goes to the system default and https to Edge", text)
+        self.assertNotIn("no handler", text)
+
+    def test_a_split_default_names_our_own_app_in_plain_words(self) -> None:
+        _title, text = question(Handlers(http=BUNDLE_ID, https="com.apple.safari"))
+        self.assertIn(
+            "Links are split between apps: "
+            "http goes to Bunnify Links and https to Safari",
+            text,
+        )
+        self.assertNotIn(BUNDLE_ID, text)
+
+    def test_the_same_browser_in_a_different_case_is_one_browser(self) -> None:
+        _title, text = question(
+            Handlers(http="com.microsoft.EdgeMac", https="com.microsoft.edgemac")
+        )
+        self.assertIn("Links now go to Edge, so", text)
+
+    def test_an_unknown_browser_in_a_different_case_is_one_app(self) -> None:
+        _title, text = question(
+            Handlers(http="com.Example.Browser", https="com.example.browser")
+        )
+        self.assertIn("Links now go to com.Example.Browser, so", text)
+        self.assertNotIn("split", text)
+
+    def test_unknown_browsers_keep_their_bundle_id(self) -> None:
+        self.assertEqual(
+            browser_name("com.example.newbrowser"), "com.example.newbrowser"
+        )
+        self.assertEqual(browser_name("COM.GOOGLE.CHROME"), "Chrome")
+        self.assertEqual(browser_name(None), "the system default")
 
 
 class ButtonTests(TestCase):
@@ -497,7 +532,7 @@ class StatusLinesTests(TestCase):
             status_lines(EDGE, enabled=False),
             [
                 "default_browser: not Bunnify Links "
-                "(http -> the system default, https -> com.microsoft.edgemac)",
+                "(http -> the system default, https -> Edge)",
                 "default_browser_check: off",
             ],
         )
