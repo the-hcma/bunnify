@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.1](https://github.com/the-hcma/bunnify/compare/bunnify-v1.7.0...bunnify-v1.7.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **links:** name the browser that took over the default in the alert ([#677](https://github.com/the-hcma/bunnify/issues/677)) ([6444009](https://github.com/the-hcma/bunnify/commit/64440097ee8ae6dd13743dc96606aef73de704b3))
+* write LaunchAgent plists, seed files and the grant identity atomically ([#680](https://github.com/the-hcma/bunnify/issues/680)) ([3057c7e](https://github.com/the-hcma/bunnify/commit/3057c7e9c23b87643bacc1d1a6f1bf938e4ab62a))
+
 ## [1.7.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.6.2...bunnify-v1.7.0) (2026-12-11)
 
 
