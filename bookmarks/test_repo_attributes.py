@@ -14,6 +14,7 @@ GITATTRIBUTES = REPO_ROOT / ".gitattributes"
 # Files that break on CRLF: shell scripts (`#!/usr/bin/env bash\r`, shellcheck
 # SC1017) and a marker file compared after `cat`.
 LF_ONLY_PATHS = (
+    ".github/ci/desloppify",
     ".github/ci/shellcheck",
     ".github/stacking-tool",
     "etc/bunnify-completion",

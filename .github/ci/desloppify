@@ -1,0 +1,990 @@
+#!/usr/bin/env bash
+# ci-desloppify — install pinned desloppify and run diff-scoped ratchet or full-repo quality gate.
+#
+# Local change in bunnify: the five `mapfile` calls are `while read` loops, so the script also runs on
+# macOS's stock Bash 3.2 (the other .github/ci scripts here avoid Bash 4 features); keep that when re-copying.
+#
+# Copy this file to .github/ci/desloppify in consumer repositories. The body is
+# the org-wide canonical implementation. Nothing syncs the copy yet (github-repo-lint
+# does not manage it), so re-copy it by hand after a change here.
+# Bump ci_desloppify_version by hand; scripts/lib/ci-desloppify-policy can list an eligible
+# newer PyPI release (same 9-day release-age gate as dep-updater) but no lint check calls it yet.
+#
+# Environment:
+#   DESLOPPIFY_VERSION        Pin override (default: 1.0)
+#   DESLOPPIFY_MODE           ratchet (default) or full; overrides .github/ci/desloppify.json
+#   DESLOPPIFY_PROFILE        ci (default) or objective; overrides .github/ci/desloppify.json
+#   DESLOPPIFY_BASE           PR base SHA/ref for ratchet mode (default: merge-base with origin/main or main)
+#   DESLOPPIFY_HEAD           PR head SHA/ref for ratchet mode (default: HEAD)
+#   DESLOPPIFY_CONFIG         Optional config JSON path (default: <repo_dir>/.github/ci/desloppify.json)
+#                             Always read from the current checkout, even with an explicit DESLOPPIFY_HEAD.
+#   DESLOPPIFY_BIN            Optional explicit path to a desloppify executable
+#   CI_DESLOPPIFY_VENV_DIR    Cache root for isolated venvs (default: ~/.cache/repository-helpers/venvs)
+
+set -euo pipefail
+
+ci_desloppify_version='1.0'
+readonly ci_desloppify_version
+# treesitter feeds the detector phases upstream drops without it; python-security adds Bandit for the
+# Python security checks (the 1.0 wheel declares both extras, verified against PyPI metadata, #951).
+# The extras string is also the cache marker, so a venv built without Bandit is rebuilt.
+ci_desloppify_extras='treesitter,python-security'
+readonly ci_desloppify_extras
+# desloppify 1.0 needs Python 3.11 or newer (#951). Re-check when ci_desloppify_version is bumped.
+ci_desloppify_min_python='3.11'
+readonly ci_desloppify_min_python
+
+ci_desloppify_repo_dir() {
+  local cd_script_dir
+  cd_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  cd "${cd_script_dir}/../.." && pwd
+}
+
+# Prints the installed desloppify version (leading `v` stripped), or nothing when absent.
+ci_desloppify_installed_version() {
+  local cd_bin cd_out
+  cd_bin="${DESLOPPIFY_BIN:-desloppify}"
+  if [[ "$cd_bin" == */* ]]; then
+    [[ -x "$cd_bin" ]] || return 0
+  else
+    command -v "$cd_bin" >/dev/null 2>&1 || return 0
+  fi
+  cd_out="$("$cd_bin" --version 2>/dev/null || "$cd_bin" version 2>/dev/null || true)"
+  cd_out="$(printf '%s\n' "$cd_out" | head -n 1 | grep -Eo '[0-9]+(\.[0-9]+)+' | head -n 1 || true)"
+  printf '%s\n' "$cd_out"
+}
+
+# Prints the venv cache root as an absolute path: it is put on PATH, and the scans run from
+# other directories, so a relative CI_DESLOPPIFY_VENV_DIR would stop resolving after the cd.
+ci_desloppify_venv_root() {
+  local cd_root
+  cd_root="${CI_DESLOPPIFY_VENV_DIR:-${HOME}/.cache/repository-helpers/venvs}"
+  if [[ "$cd_root" != /* ]]; then
+    cd_root="${PWD}/${cd_root}"
+  fi
+  printf '%s\n' "$cd_root"
+}
+
+# True when the venv directory holds a usable python (an interrupted creation leaves none).
+ci_desloppify_venv_usable() {
+  local -r cd_path="$1"
+  [[ -x "${cd_path}/bin/python" || -x "${cd_path}/bin/python3" || -x "${cd_path}/Scripts/python.exe" ]]
+}
+
+ci_desloppify_venv_bin_dir() {
+  local -r cd_venv_root="$1"
+  local -r cd_want="$2"
+  local cd_venv_path="${cd_venv_root}/desloppify-${cd_want}"
+  if [[ -d "${cd_venv_path}/Scripts" ]]; then
+    printf '%s\n' "${cd_venv_path}/Scripts"
+  else
+    printf '%s\n' "${cd_venv_path}/bin"
+  fi
+}
+
+# Runs the install while holding a per-version flock in the venv root, so two runs on one host
+# never remove or rebuild the same venv at once. The kernel drops the lock when its holder dies,
+# so there is no stale lock to take over. CI_DESLOPPIFY_LOCK_WAIT_S bounds the wait (default 600;
+# 0 fails at once when the lock is held). A host without flock installs unguarded, with a NOTE.
+ci_desloppify_install() {
+  local cd_want cd_venv_root cd_lock cd_limit cd_rc=0 cd_locked=0
+  cd_want="${DESLOPPIFY_VERSION:-$ci_desloppify_version}"
+  cd_venv_root="$(ci_desloppify_venv_root)"
+  cd_lock="${cd_venv_root}/.lock-desloppify-${cd_want}"
+  cd_limit="${CI_DESLOPPIFY_LOCK_WAIT_S:-600}"
+  if [[ ! "$cd_limit" =~ ^[0-9]+$ ]]; then
+    printf 'ERROR: CI_DESLOPPIFY_LOCK_WAIT_S must be a non-negative integer: %s\n' "$cd_limit" >&2
+    return 1
+  fi
+  cd_limit=$((10#$cd_limit))  # a leading zero (08) is decimal here, not an octal error
+  mkdir -p "$cd_venv_root"
+  if ! command -v flock >/dev/null 2>&1; then
+    printf 'NOTE: flock not found; installing desloppify without a lock\n' >&2
+    ci_desloppify_install_locked
+    return
+  fi
+  exec 9>"$cd_lock"  # fixed descriptor: the {var} form needs bash 4.1
+  if (( cd_limit == 0 )); then
+    flock --nonblock 9 && cd_locked=1
+  else
+    flock --timeout "$cd_limit" 9 && cd_locked=1
+  fi
+  if (( cd_locked == 0 )); then
+    printf 'ERROR: WAIT_TIMEOUT what=desloppify-install-lock lock=%s waited=%ss\n' \
+      "$cd_lock" "$cd_limit" >&2
+    exec 9>&-
+    return 1
+  fi
+  ci_desloppify_install_locked || cd_rc=$?
+  exec 9>&-
+  return "$cd_rc"
+}
+
+# True when <python> is at least ci_desloppify_min_python (major.minor).
+ci_desloppify_python_ok() {
+  local -r cd_python="$1"
+  local cd_major cd_minor
+  cd_major="${ci_desloppify_min_python%%.*}"
+  cd_minor="${ci_desloppify_min_python#*.}"
+  "$cd_python" -c "import sys; sys.exit(0 if sys.version_info >= (${cd_major}, ${cd_minor}) else 1)" 2>/dev/null
+}
+
+# ci_desloppify_venv_python <venv_root> <version> — the interpreter of a cached venv, in either layout
+# (bin/python, bin/python3 or Scripts/python.exe). Prints bin/python when none exists.
+ci_desloppify_venv_python() {
+  local cd_bin_dir cd_name
+  cd_bin_dir="$(ci_desloppify_venv_bin_dir "$1" "$2")"
+  for cd_name in python python3 python.exe; do
+    if [[ -x "${cd_bin_dir}/${cd_name}" ]]; then
+      printf '%s\n' "${cd_bin_dir}/${cd_name}"
+      return 0
+    fi
+  done
+  printf '%s\n' "${cd_bin_dir}/python"
+}
+
+ci_desloppify_install_locked() {
+  local cd_want cd_spec cd_venv_root cd_venv_path cd_bin_dir cd_python cd_helpers
+  local -a cd_layout=()
+  cd_want="${DESLOPPIFY_VERSION:-$ci_desloppify_version}"
+  cd_spec="desloppify[${ci_desloppify_extras}]==${cd_want}"
+  cd_venv_root="$(ci_desloppify_venv_root)"
+  cd_venv_path="${cd_venv_root}/desloppify-${cd_want}"
+  cd_helpers="${REPOSITORY_HELPERS_DIR:-${HOME}/work/ai/repository-helpers}"
+  if [[ -x "${cd_helpers}/scripts/dev/with-tmp-layout" ]]; then
+    cd_layout=("${cd_helpers}/scripts/dev/with-tmp-layout" uv --)
+  fi
+
+  mkdir -p "$cd_venv_root"
+  # A directory left by an interrupted creation has no python and would fail every later run.
+  if [[ -d "$cd_venv_path" ]] && ! ci_desloppify_venv_usable "$cd_venv_path"; then
+    rm -rf -- "$cd_venv_path"  # short flags: BSD rm on macOS has no long options
+  fi
+  # A cached venv built with an interpreter older than desloppify needs is not reusable: rebuild it (#951).
+  if [[ -d "$cd_venv_path" ]]; then
+    cd_python="$(ci_desloppify_venv_python "$cd_venv_root" "$cd_want")"
+    if ! ci_desloppify_python_ok "$cd_python"; then
+      rm -rf -- "$cd_venv_path"  # short flags: BSD rm on macOS has no long options
+    fi
+  fi
+  if command -v uv >/dev/null 2>&1; then
+    if [[ ! -d "$cd_venv_path" ]]; then
+      # Ask uv for a compatible interpreter (it downloads one when the host has none) instead of the host default.
+      "${cd_layout[@]+"${cd_layout[@]}"}" uv venv --python ">=${ci_desloppify_min_python}" "$cd_venv_path" >/dev/null \
+        || return 1
+    fi
+    cd_bin_dir="$(ci_desloppify_venv_bin_dir "$cd_venv_root" "$cd_want")"
+    cd_python="$(ci_desloppify_venv_python "$cd_venv_root" "$cd_want")"
+    "${cd_layout[@]+"${cd_layout[@]}"}" uv pip install --quiet --python "$cd_python" "$cd_spec" \
+      || return 1
+  elif command -v python3 >/dev/null 2>&1; then
+    if [[ ! -d "$cd_venv_path" ]]; then
+      if ! ci_desloppify_python_ok python3; then
+        printf 'ERROR: desloppify needs Python %s or newer and the host python3 is older;' \
+          "$ci_desloppify_min_python" >&2
+        printf ' install uv or a newer python3\n' >&2
+        return 1
+      fi
+      python3 -m venv "$cd_venv_path" || return 1
+    fi
+    cd_bin_dir="$(ci_desloppify_venv_bin_dir "$cd_venv_root" "$cd_want")"
+    cd_python="$(ci_desloppify_venv_python "$cd_venv_root" "$cd_want")"
+    "$cd_python" -m pip install --quiet "$cd_spec" || return 1
+  else
+    printf 'ERROR: neither uv nor python3 found; cannot install %s\n' "$cd_spec" >&2
+    return 1
+  fi
+
+  printf '%s\n' "$ci_desloppify_extras" >"${cd_venv_path}/.ci-desloppify-extras" || return 1
+  PATH="${cd_bin_dir}:${PATH}"
+  export PATH
+}
+
+ci_desloppify_ensure() {
+  local cd_want cd_installed cd_venv_root cd_venv_path cd_bin_dir cd_marker
+  if [[ -n "${DESLOPPIFY_BIN:-}" ]]; then
+    if [[ ! -x "$DESLOPPIFY_BIN" ]]; then
+      printf 'ERROR: DESLOPPIFY_BIN is not executable: %s\n' "$DESLOPPIFY_BIN" >&2
+      return 1
+    fi
+    # The base scan runs from a temporary worktree, so a relative override must not
+    # depend on the current directory.
+    if [[ "$DESLOPPIFY_BIN" != /* ]]; then
+      DESLOPPIFY_BIN="$(cd "$(dirname "$DESLOPPIFY_BIN")" && pwd)/$(basename "$DESLOPPIFY_BIN")"
+      export DESLOPPIFY_BIN
+    fi
+    return 0
+  fi
+
+  # A desloppify already on PATH is never accepted, even at the pinned version: it may lack the
+  # treesitter extras, and without them upstream drops whole detector phases. Only the isolated
+  # venv carrying the extras marker (or a fresh install into it) is used.
+  cd_want="${DESLOPPIFY_VERSION:-$ci_desloppify_version}"
+
+  cd_venv_root="$(ci_desloppify_venv_root)"
+  cd_venv_path="${cd_venv_root}/desloppify-${cd_want}"
+  cd_bin_dir="$(ci_desloppify_venv_bin_dir "$cd_venv_root" "$cd_want")"
+  cd_marker="${cd_venv_path}/.ci-desloppify-extras"
+  if [[ -f "$cd_marker" ]] && [[ "$(cat "$cd_marker")" == "$ci_desloppify_extras" ]] \
+    && [[ -x "${cd_bin_dir}/desloppify" || -x "${cd_bin_dir}/desloppify.exe" ]]; then
+    PATH="${cd_bin_dir}:${PATH}"
+    export PATH
+    hash -r 2>/dev/null || true
+    cd_installed="$(ci_desloppify_installed_version)"
+    if [[ "$cd_installed" == "$cd_want" ]]; then
+      return 0
+    fi
+  fi
+
+  ci_desloppify_install
+  hash -r 2>/dev/null || true
+  cd_installed="$(ci_desloppify_installed_version)"
+  if [[ "$cd_installed" != "$cd_want" ]]; then
+    printf 'ERROR: installed desloppify %s but PATH resolves %s\n' \
+      "$cd_want" "${cd_installed:-<none>}" >&2
+    return 1
+  fi
+  return 0
+}
+
+# ci_desloppify_has_marker <repo_dir> <ref|''> <path> — true when the marker file exists in the
+# working tree (no ref) or in the given commit.
+ci_desloppify_has_marker() {
+  local -r cd_repo_dir="$1"
+  local -r cd_ref="$2"
+  local -r cd_path="$3"
+  if [[ -z "$cd_ref" ]]; then
+    [[ -f "${cd_repo_dir}/${cd_path}" ]]
+  else
+    git -C "$cd_repo_dir" cat-file -e "${cd_ref}:${cd_path}" 2>/dev/null
+  fi
+}
+
+# ci_desloppify_has_js_sources <repo_dir> <ref|''> — true when the files of the working tree (tracked
+# and untracked, not ignored) or of the given commit include a JavaScript source.
+ci_desloppify_has_js_sources() {
+  local -r cd_repo_dir="$1"
+  local -r cd_ref="$2"
+  local cd_count
+  # NUL-delimited, so git does not quote a name with a non-ASCII byte, a double quote or a backslash
+  # (a quoted name would end in a quote and miss the extension match). The working tree includes
+  # untracked files that are not ignored, because a changed file is collected the same way.
+  if [[ -z "$cd_ref" ]]; then
+    cd_count="$(git -C "$cd_repo_dir" ls-files -z --cached --others --exclude-standard 2>/dev/null \
+      | grep -zEc '\.(js|jsx|mjs|cjs)$' || true)"
+  else
+    cd_count="$(git -C "$cd_repo_dir" ls-tree -r -z --name-only "$cd_ref" 2>/dev/null \
+      | grep -zEc '\.(js|jsx|mjs|cjs)$' || true)"
+  fi
+  [[ "${cd_count:-0}" -gt 0 ]]
+}
+
+# Detects languages from marker files in the working tree, or (with a ref) in that commit, so an
+# explicit --head is judged by its own snapshot and not by the current checkout.
+ci_desloppify_detect_languages() {
+  local -r cd_repo_dir="$1"
+  local -r cd_ref="${2:-}"
+  local -a cd_langs=()
+
+  if ci_desloppify_has_marker "$cd_repo_dir" "$cd_ref" pyproject.toml; then
+    cd_langs+=('python')
+  fi
+  if ci_desloppify_has_marker "$cd_repo_dir" "$cd_ref" tsconfig.json \
+    || ci_desloppify_has_marker "$cd_repo_dir" "$cd_ref" web/tsconfig.json; then
+    cd_langs+=('typescript')
+    # The TypeScript plugin discovers only .ts and .tsx, so a mixed repo's .js and .jsx files are
+    # scanned only when JavaScript is detected on its own (#951). With a package.json the files
+    # decide, so a TypeScript-only repo does not start a JavaScript scan that has nothing to read.
+    if { ci_desloppify_has_marker "$cd_repo_dir" "$cd_ref" package.json \
+      || ci_desloppify_has_marker "$cd_repo_dir" "$cd_ref" web/package.json; } \
+      && ci_desloppify_has_js_sources "$cd_repo_dir" "$cd_ref"; then
+      cd_langs+=('javascript')
+    fi
+  elif ci_desloppify_has_marker "$cd_repo_dir" "$cd_ref" package.json \
+    || ci_desloppify_has_marker "$cd_repo_dir" "$cd_ref" web/package.json; then
+    cd_langs+=('javascript')
+  fi
+  if ci_desloppify_has_marker "$cd_repo_dir" "$cd_ref" Cargo.toml; then
+    cd_langs+=('rust')
+  fi
+  if ci_desloppify_has_marker "$cd_repo_dir" "$cd_ref" Package.swift; then
+    cd_langs+=('swift')
+  fi
+
+  if (( ${#cd_langs[@]} > 0 )); then
+    printf '%s\n' "${cd_langs[@]}"
+  fi
+}
+
+ci_desloppify_verify_commit() {
+  local -r cd_repo_dir="$1"
+  local -r cd_label="$2"
+  local -r cd_ref="$3"
+
+  if ! git -C "$cd_repo_dir" rev-parse --verify --quiet "${cd_ref}^{commit}" >/dev/null 2>&1; then
+    printf 'ERROR: invalid or unavailable git %s ref: %s\n' "$cd_label" "$cd_ref" >&2
+    return 1
+  fi
+  return 0
+}
+
+ci_desloppify_resolve_base() {
+  local -r cd_repo_dir="$1"
+  local -r cd_head="$2"
+  local cd_ref='' cd_base=''
+
+  if [[ -n "${DESLOPPIFY_BASE:-}" ]]; then
+    printf '%s\n' "$DESLOPPIFY_BASE"
+    return 0
+  fi
+  if git -C "$cd_repo_dir" rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+    cd_ref='origin/main'
+  elif git -C "$cd_repo_dir" rev-parse --verify --quiet main >/dev/null 2>&1; then
+    cd_ref='main'
+  fi
+  if [[ -n "$cd_ref" ]]; then
+    cd_base="$(git -C "$cd_repo_dir" merge-base "$cd_ref" "$cd_head" 2>/dev/null || true)"
+    if [[ -z "$cd_base" ]]; then
+      # The ref exists but shares no history with the head (typically a shallow checkout): passing
+      # the ratchet here would be a silent skip, so say how to fix it.
+      printf 'ERROR: DESLOPPIFY_NO_MERGE_BASE ref=%s head=%s (shallow checkout? fetch full history or set DESLOPPIFY_BASE)\n' \
+        "$cd_ref" "$cd_head" >&2
+      return 1
+    fi
+  fi
+  printf '%s\n' "$cd_base"
+}
+
+ci_desloppify_collect_changed_files() {
+  local -r cd_repo_dir="$1"
+  local -r cd_base="$2"
+  local -r cd_head="$3"
+  local cd_out='' cd_part=''
+
+  if [[ -n "$cd_base" ]]; then
+    cd_part="$(git -C "$cd_repo_dir" -c core.quotePath=false diff --name-only "${cd_base}...${cd_head}")" || return 1
+    if [[ -n "$cd_part" ]]; then
+      cd_out+="${cd_part}"$'\n'
+    fi
+  fi
+  if [[ "$cd_head" == 'HEAD' ]]; then
+    cd_part="$(git -C "$cd_repo_dir" -c core.quotePath=false diff --name-only HEAD)" || return 1
+    if [[ -n "$cd_part" ]]; then
+      cd_out+="${cd_part}"$'\n'
+    fi
+    cd_part="$(git -C "$cd_repo_dir" -c core.quotePath=false diff --name-only --cached HEAD)" || return 1
+    if [[ -n "$cd_part" ]]; then
+      cd_out+="${cd_part}"$'\n'
+    fi
+    cd_part="$(git -C "$cd_repo_dir" -c core.quotePath=false ls-files --others --exclude-standard)" || return 1
+    if [[ -n "$cd_part" ]]; then
+      cd_out+="${cd_part}"$'\n'
+    fi
+  fi
+  if [[ -n "$cd_out" ]]; then
+    printf '%s' "$cd_out" | sed 's|^\./||' | awk 'NF && !seen[$0]++'
+  fi
+}
+
+# Prints one "old<TAB>new" line per file renamed between base and head, so findings that already
+# existed in a moved file are matched to its new path instead of being reported as new.
+ci_desloppify_collect_renames() {
+  local -r cd_repo_dir="$1"
+  local -r cd_base="$2"
+  local -r cd_head="$3"
+
+  git -C "$cd_repo_dir" -c core.quotePath=false diff --name-status --find-renames \
+    "${cd_base}...${cd_head}" | awk -F'\t' '$1 ~ /^R/ { print $2 "\t" $3 }'
+  if [[ "$cd_head" == 'HEAD' ]]; then
+    # Renames made in the working tree since HEAD move findings too, but git reports only a
+    # staged rename (git mv, or git add after mv) as one: an unstaged mv is a deletion plus an
+    # untracked file, so its existing findings look new until the rename is staged.
+    # A line holding only "--" ends the committed stage: the evaluator applies each stage once,
+    # in order, so a.py to b.py (committed) then x.py to a.py (staged) never chains x.py to b.py.
+    printf -- '--\n'
+    git -C "$cd_repo_dir" -c core.quotePath=false diff --name-status --find-renames HEAD \
+      | awk -F'\t' '$1 ~ /^R/ { print $2 "\t" $3 }'
+  fi
+}
+
+ci_desloppify_file_matches_lang() {
+  local -r cd_file="$1"
+  local -r cd_lang="$2"
+  case "$cd_lang" in
+    python)
+      [[ "$cd_file" == *.py ]]
+      ;;
+    typescript)
+      [[ "$cd_file" == *.ts || "$cd_file" == *.tsx || "$cd_file" == *.mts || "$cd_file" == *.cts ]]
+      ;;
+    javascript)
+      [[ "$cd_file" == *.js || "$cd_file" == *.jsx || "$cd_file" == *.mjs || "$cd_file" == *.cjs ]]
+      ;;
+    rust)
+      [[ "$cd_file" == *.rs ]]
+      ;;
+    swift)
+      [[ "$cd_file" == *.swift ]]
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# Puts the scanned tree's .desloppify directory back as it was before the scan: removed when the scan
+# created it, restored from the copy taken before the scan when it was already there. The scanner writes
+# query.json and progression files into it. Called after each scan and from the EXIT trap, so an INT or
+# TERM during a scan restores it too (#951).
+ci_desloppify_restore_dotdir() {
+  local -r cd_dir="${_cd_dsl_target:-}/.desloppify"
+  if [[ -z "${_cd_dsl_target:-}" ]]; then
+    return 0
+  fi
+  # Every step is checked: on a failure the target and the backup stay recorded (so a later call retries)
+  # and the caller keeps the directory that holds the backup instead of deleting the only copy.
+  if ! rm -rf "$cd_dir"; then
+    printf 'ERROR: could not clear %s after the scan; the original is kept at %s\n' \
+      "$cd_dir" "${_cd_dsl_backup:-<none>}" >&2
+    return 1
+  fi
+  if [[ -n "${_cd_dsl_backup:-}" && -d "$_cd_dsl_backup" ]]; then
+    if ! mkdir -p "$cd_dir" || ! cp -Rp "${_cd_dsl_backup}/." "$cd_dir/"; then
+      printf 'ERROR: could not restore %s after the scan; the original is kept at %s\n' \
+        "$cd_dir" "$_cd_dsl_backup" >&2
+      return 1
+    fi
+  fi
+  _cd_dsl_target=''
+  _cd_dsl_backup=''
+}
+
+ci_desloppify_cleanup() {
+  local cd_keep_tmp=0
+  if ! ci_desloppify_restore_dotdir; then
+    cd_keep_tmp=1
+  fi
+  if [[ -n "${_cd_base_worktree:-}" && -n "${_cd_repo_dir:-}" && -d "$_cd_base_worktree" ]]; then
+    git -C "$_cd_repo_dir" worktree remove --force "$_cd_base_worktree" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${_cd_head_worktree:-}" && -n "${_cd_repo_dir:-}" && -d "$_cd_head_worktree" ]]; then
+    git -C "$_cd_repo_dir" worktree remove --force "$_cd_head_worktree" >/dev/null 2>&1 || true
+  fi
+  if (( cd_keep_tmp == 0 )) && [[ -n "${_cd_tmp_dir:-}" && -d "$_cd_tmp_dir" ]]; then
+    rm -rf "$_cd_tmp_dir"
+  fi
+}
+
+ci_desloppify_reject_tracked_config() {
+  local -r cd_repo_dir="$1"
+  local -r cd_ref="${2:-}"
+
+  if [[ -n "$cd_ref" ]]; then
+    if git -C "$cd_repo_dir" cat-file -e "${cd_ref}:.desloppify/config.json" 2>/dev/null; then
+      printf 'ERROR: tracked .desloppify/config.json is forbidden in %s (ref %s)\n' \
+        "$cd_repo_dir" "$cd_ref" >&2
+      return 1
+    fi
+    return 0
+  fi
+
+  if git -C "$cd_repo_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if git -C "$cd_repo_dir" ls-files --error-unmatch -- '.desloppify/config.json' >/dev/null 2>&1; then
+      printf 'ERROR: tracked .desloppify/config.json is forbidden in %s\n' "$cd_repo_dir" >&2
+      return 1
+    fi
+  fi
+  return 0
+}
+
+ci_desloppify_run_scan() {
+  local -r cd_target_dir="$1"
+  local -r cd_lang="$2"
+  local -r cd_profile="$3"
+  local -r cd_state_file="$4"
+  shift 4
+  local -a cd_cmd=()
+  local cd_ex cd_rc=0 cd_npm_cache cd_target_abs
+
+  cd_target_abs="$(cd "$cd_target_dir" && pwd)"
+  # desloppify merges <root>/.desloppify/config.json into the scan (exclusions, agent messaging),
+  # and an ignored or untracked copy passes the tracked-file check. It only rewrites a config that
+  # exists, never creates one, so any copy in the scanned tree is refused.
+  if [[ -e "${cd_target_abs}/.desloppify/config.json" ]]; then
+    printf 'ERROR: .desloppify/config.json exists in the scanned tree %s; remove it (tracked or not)\n' \
+      "$cd_target_abs" >&2
+    return 1
+  fi
+  # A .desloppify that is a symlink would let the scanner write through it into another directory, which
+  # a restore here could not put back, so it is refused like a config.json (#951).
+  if [[ -L "${cd_target_abs}/.desloppify" ]]; then
+    printf 'ERROR: .desloppify is a symlink in the scanned tree %s; replace it with a real directory\n' \
+      "$cd_target_abs" >&2
+    return 1
+  fi
+  # A regular file there would be deleted by the restore, so only a directory (or nothing) is accepted.
+  if [[ -e "${cd_target_abs}/.desloppify" && ! -d "${cd_target_abs}/.desloppify" ]]; then
+    printf 'ERROR: .desloppify is not a directory in the scanned tree %s; move it out of the way\n' \
+      "$cd_target_abs" >&2
+    return 1
+  fi
+  # The scanner writes .desloppify/query.json and progression files into the tree it scans. Copy what is
+  # there first so the scan leaves a checkout (the working tree on a HEAD scan) as it found it (#951).
+  _cd_dsl_backup=''
+  if [[ -d "${cd_target_abs}/.desloppify" ]]; then
+    _cd_dsl_backup="$(mktemp -d "${_cd_tmp_dir}/dotdir.XXXXXX")"
+    cp -Rp "${cd_target_abs}/.desloppify/." "${_cd_dsl_backup}/"
+  fi
+  _cd_dsl_target="$cd_target_abs"
+  cd_cmd=("${DESLOPPIFY_BIN:-desloppify}" --lang "$cd_lang")
+  for cd_ex in "$@"; do
+    [[ -n "$cd_ex" ]] || continue
+    cd_cmd+=(--exclude "$cd_ex")
+  done
+  cd_cmd+=(scan --path "$cd_target_abs" --state "$cd_state_file" --profile "$cd_profile" --no-badge)
+
+  # Set DESLOPPIFY_ROOT and cwd per scan so findings are always relative to the scanned tree,
+  # and prevent desloppify's jscpd adapter from falling back to unpinned `npx --yes jscpd` downloads.
+  cd_npm_cache="${_cd_tmp_dir}/npm-cache"
+  mkdir -p "$cd_npm_cache"
+  (
+    cd "$cd_target_abs"
+    DESLOPPIFY_ROOT="$cd_target_abs" \
+      npm_config_offline=true NPM_CONFIG_OFFLINE=true npm_config_cache="$cd_npm_cache" \
+      "${cd_cmd[@]}"
+  ) >/dev/null || cd_rc=$?
+  ci_desloppify_restore_dotdir || return 1
+  # desloppify 1.0 `scan` exits 0 on a completed scan whether or not it found issues (findings live in the state
+  # file). It exits non-zero only on a failure: a command error (1, or 2 for a bad --path or no language), an
+  # interrupt or a crash, which can happen after the state file was written (#951). So a non-zero exit is a failed
+  # scan, never "found issues". Re-check this contract when ci_desloppify_version is bumped.
+  if (( cd_rc != 0 )); then
+    printf 'ERROR: desloppify scan failed for %s in %s (exit %s)\n' "$cd_lang" "$cd_target_abs" "$cd_rc" >&2
+    return 1
+  fi
+  if [[ ! -s "$cd_state_file" ]]; then
+    printf 'ERROR: desloppify scan failed for %s in %s (exit 0, no state written)\n' \
+      "$cd_lang" "$cd_target_abs" >&2
+    return 1
+  fi
+  return 0
+}
+
+# ci_desloppify_run <dir>
+# Runs the gate for the git worktree that contains <dir>. A nested directory (web/) would otherwise leave git paths
+# (web/src/app.ts) and scan paths (src/app.ts) relative to different roots, so the evaluator dropped the changed file's
+# findings and could report a clean ratchet (#951). An inherited GIT_DIR or GIT_WORK_TREE could redirect the scan to
+# another repository, so the variables that redirect git are cleared first.
+ci_desloppify_run() {
+  local -r cd_start_dir="$1"
+  local cd_top
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_NAMESPACE GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES
+  if ! cd_top="$(git -C "$cd_start_dir" rev-parse --show-toplevel 2>/dev/null)" || [[ -z "$cd_top" ]]; then
+    printf 'ERROR: %s is not inside a git worktree\n' "$cd_start_dir" >&2
+    return 1
+  fi
+  ci_desloppify_run_at_root "$cd_top"
+}
+
+ci_desloppify_run_at_root() {
+  local -r cd_repo_dir="$1"
+  local cd_config_path cd_cfg_json cd_mode cd_profile cd_min_tier
+  local cd_head cd_base cd_fork cd_lang cd_file cd_matched
+  local -a cd_langs=() cd_excludes=() cd_changed=() cd_active_langs=()
+  local -a cd_head_specs=() cd_base_specs=()
+  local cd_line=''
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'ERROR: python3 is required by ci-desloppify\n' >&2
+    return 1
+  fi
+
+  cd_head="${DESLOPPIFY_HEAD:-HEAD}"
+  if [[ "$cd_head" == 'HEAD' ]]; then
+    ci_desloppify_reject_tracked_config "$cd_repo_dir"
+  fi
+  if git -C "$cd_repo_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    ci_desloppify_reject_tracked_config "$cd_repo_dir" "$cd_head"
+  fi
+
+  cd_config_path="${DESLOPPIFY_CONFIG:-${cd_repo_dir}/.github/ci/desloppify.json}"
+  cd_cfg_json="$(
+    python3 - "$cd_config_path" <<'PY'
+import json, os, sys
+
+cfg_path = sys.argv[1]
+cfg = {}
+if cfg_path and os.path.isfile(cfg_path):
+    with open(cfg_path, encoding="utf-8") as fh:
+        loaded = json.load(fh)
+    if not isinstance(loaded, dict):
+        raise SystemExit(f"ERROR: desloppify config must be a JSON object: {cfg_path}")
+    cfg = loaded
+
+mode = os.environ.get("DESLOPPIFY_MODE") or cfg.get("mode") or "ratchet"
+if mode not in ("ratchet", "full"):
+    raise SystemExit(f"ERROR: invalid desloppify mode: {mode} (expected ratchet or full)")
+
+profile = os.environ.get("DESLOPPIFY_PROFILE") or cfg.get("profile") or "ci"
+min_tier = cfg.get("min_tier", "T3")
+tier_digits = str(min_tier).strip().upper().removeprefix("T")
+if not tier_digits.isdigit() or not 1 <= int(tier_digits) <= 4:
+    raise SystemExit(f"ERROR: invalid desloppify min_tier: {min_tier!r} (expected T1..T4 or 1..4)")
+for key in ("excludes", "allowlist"):
+    if key in cfg and not isinstance(cfg[key], list):
+        raise SystemExit(f"ERROR: desloppify config '{key}' must be a JSON array")
+if any(not isinstance(item, str) for item in cfg.get("excludes") or []):
+    raise SystemExit("ERROR: desloppify config 'excludes' must contain only strings")
+if "ignored_detectors" in cfg and not isinstance(cfg["ignored_detectors"], list):
+    raise SystemExit("ERROR: desloppify config 'ignored_detectors' must be a JSON array")
+
+default_excludes = [".venv", "node_modules", "target", ".build", "build", "dist"]
+extra_excludes = cfg.get("excludes") or []
+excludes = []
+for item in [*default_excludes, *extra_excludes]:
+    if isinstance(item, str) and item and item not in excludes:
+        excludes.append(item)
+
+languages = cfg.get("languages")
+if languages is not None and not isinstance(languages, list):
+    raise SystemExit("ERROR: desloppify config 'languages' must be a JSON array")
+known_languages = ("python", "typescript", "javascript", "rust", "swift")
+for lang in languages or []:
+    if lang not in known_languages:
+        raise SystemExit(
+            f"ERROR: unknown desloppify language: {lang!r} (expected one of {', '.join(known_languages)})"
+        )
+
+print(json.dumps({
+    "mode": mode,
+    "profile": profile,
+    "min_tier": min_tier,
+    "excludes": excludes,
+    "languages": languages,
+}))
+PY
+  )"
+
+  cd_mode="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["mode"])' "$cd_cfg_json")"
+  cd_profile="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["profile"])' "$cd_cfg_json")"
+  cd_min_tier="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["min_tier"])' "$cd_cfg_json")"
+
+  while IFS= read -r cd_line; do
+    cd_excludes+=("$cd_line")
+  done < <(
+    python3 -c 'import json,sys
+for x in json.loads(sys.argv[1])["excludes"]:
+    print(x)' "$cd_cfg_json"
+  )
+
+  while IFS= read -r cd_line; do
+    cd_langs+=("$cd_line")
+  done < <(
+    python3 -c 'import json,sys
+langs = json.loads(sys.argv[1])["languages"]
+if langs is not None:
+    for x in langs:
+        print(x)' "$cd_cfg_json"
+  )
+  if (( ${#cd_langs[@]} == 0 )); then
+    if [[ "$cd_head" == 'HEAD' ]]; then
+      while IFS= read -r cd_line; do
+        cd_langs+=("$cd_line")
+      done < <(ci_desloppify_detect_languages "$cd_repo_dir")
+    else
+      ci_desloppify_verify_commit "$cd_repo_dir" 'head' "$cd_head"
+      while IFS= read -r cd_line; do
+        cd_langs+=("$cd_line")
+      done < <(ci_desloppify_detect_languages "$cd_repo_dir" "$cd_head")
+    fi
+  fi
+
+  if (( ${#cd_langs[@]} == 0 )); then
+    printf 'SKIPPED: desloppify (no supported languages detected in %s)\n' "$cd_repo_dir"
+    return 0
+  fi
+
+  cd_base=''
+  local cd_changed_raw='' cd_head_scan_dir='' cd_renames_raw=''
+  if [[ "$cd_mode" == 'ratchet' ]]; then
+    ci_desloppify_verify_commit "$cd_repo_dir" 'head' "$cd_head"
+    cd_base="$(ci_desloppify_resolve_base "$cd_repo_dir" "$cd_head")" || return 1
+    if [[ -z "$cd_base" ]]; then
+      printf 'SKIPPED: desloppify (ratchet mode has no base ref; set DESLOPPIFY_BASE or use mode=full)\n'
+      return 0
+    fi
+    ci_desloppify_verify_commit "$cd_repo_dir" 'base' "$cd_base"
+    # A moving base (a branch tip, or a PR base sha that main has since passed) is compared at the
+    # fork point: the changed files already come from a three-dot diff, so the base scan must too.
+    cd_fork="$(git -C "$cd_repo_dir" merge-base "$cd_base" "$cd_head" 2>/dev/null || true)"
+    if [[ -z "$cd_fork" ]]; then
+      printf 'ERROR: no merge base between %s and %s; fetch more history (a shallow checkout?)\n' \
+        "$cd_base" "$cd_head" >&2
+      return 1
+    fi
+    cd_base="$cd_fork"
+    ci_desloppify_reject_tracked_config "$cd_repo_dir" "$cd_base"
+    cd_changed_raw="$(ci_desloppify_collect_changed_files "$cd_repo_dir" "$cd_base" "$cd_head")" || return 1
+    cd_renames_raw="$(ci_desloppify_collect_renames "$cd_repo_dir" "$cd_base" "$cd_head")" || return 1
+    if [[ -n "$cd_changed_raw" ]]; then
+      while IFS= read -r cd_line; do
+        cd_changed+=("$cd_line")
+      done <<<"$cd_changed_raw"
+    fi
+    if (( ${#cd_changed[@]} == 0 )); then
+      printf 'SKIPPED: desloppify (no changed files relative to %s)\n' "$cd_base"
+      return 0
+    fi
+    for cd_lang in "${cd_langs[@]}"; do
+      cd_matched=0
+      for cd_file in "${cd_changed[@]}"; do
+        if ci_desloppify_file_matches_lang "$cd_file" "$cd_lang"; then
+          cd_matched=1
+          break
+        fi
+      done
+      if (( cd_matched == 1 )); then
+        cd_active_langs+=("$cd_lang")
+      fi
+    done
+    if (( ${#cd_active_langs[@]} == 0 )); then
+      printf 'SKIPPED: desloppify (no changed files in supported languages: %s)\n' "${cd_langs[*]}"
+      return 0
+    fi
+  else
+    if [[ "$cd_head" != 'HEAD' ]]; then
+      ci_desloppify_verify_commit "$cd_repo_dir" 'head' "$cd_head"
+    fi
+    cd_active_langs=("${cd_langs[@]}")
+  fi
+
+  ci_desloppify_ensure
+
+  _cd_repo_dir="$cd_repo_dir"
+  _cd_base_worktree=''
+  _cd_head_worktree=''
+  _cd_tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/ci-desloppify.XXXXXX")"
+  _cd_tmp_dir="$(cd "$_cd_tmp_dir" && pwd)"
+  trap ci_desloppify_cleanup EXIT
+
+  if [[ "$cd_head" == 'HEAD' ]]; then
+    cd_head_scan_dir="$cd_repo_dir"
+  else
+    _cd_head_worktree="${_cd_tmp_dir}/head-worktree"
+    git -C "$cd_repo_dir" worktree add --detach "$_cd_head_worktree" "$cd_head" >/dev/null
+    cd_head_scan_dir="$_cd_head_worktree"
+  fi
+
+  if [[ "$cd_mode" == 'ratchet' ]]; then
+    _cd_base_worktree="${_cd_tmp_dir}/base-worktree"
+    git -C "$cd_repo_dir" worktree add --detach "$_cd_base_worktree" "$cd_base" >/dev/null
+  fi
+
+  for cd_lang in "${cd_active_langs[@]}"; do
+    ci_desloppify_run_scan "$cd_head_scan_dir" "$cd_lang" "$cd_profile" \
+      "${_cd_tmp_dir}/head-${cd_lang}.json" "${cd_excludes[@]}"
+    cd_head_specs+=("${cd_lang}=${_cd_tmp_dir}/head-${cd_lang}.json")
+    if [[ "$cd_mode" == 'ratchet' ]]; then
+      ci_desloppify_run_scan "$_cd_base_worktree" "$cd_lang" "$cd_profile" \
+        "${_cd_tmp_dir}/base-${cd_lang}.json" "${cd_excludes[@]}"
+      cd_base_specs+=("${cd_lang}=${_cd_tmp_dir}/base-${cd_lang}.json")
+    fi
+  done
+
+  local cd_changed_file="${_cd_tmp_dir}/changed.txt"
+  if (( ${#cd_changed[@]} > 0 )); then
+    printf '%s\n' "${cd_changed[@]}" >"$cd_changed_file"
+  else
+    : >"$cd_changed_file"
+  fi
+
+  local -r cd_renames_file="${_cd_tmp_dir}/renames.txt"
+  printf '%s' "$cd_renames_raw" >"$cd_renames_file"
+
+  local cd_eval_rc=0
+  DESLOPPIFY_EVAL_RENAMES="$cd_renames_file" \
+    DESLOPPIFY_EVAL_MODE="$cd_mode" \
+    DESLOPPIFY_EVAL_MIN_TIER="$cd_min_tier" \
+    DESLOPPIFY_EVAL_CONFIG="$cd_config_path" \
+    DESLOPPIFY_EVAL_CHANGED="$cd_changed_file" \
+    DESLOPPIFY_EVAL_HEAD_SPECS="$(printf '%s\n' "${cd_head_specs[@]}")" \
+    DESLOPPIFY_EVAL_BASE_SPECS="$(printf '%s\n' "${cd_base_specs[@]+"${cd_base_specs[@]}"}")" \
+    python3 - <<'PY' || cd_eval_rc=$?
+from __future__ import annotations  # keeps `dict | None` annotations valid on Python 3.9
+import collections, json, os, pathlib, re, sys
+
+DEFAULT_IGNORED_DETECTORS = {"orphaned", "test_coverage", "untested", "stale_exclude"}
+
+def parse_tier(val) -> int:
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        s = val.strip().upper()
+        if s.startswith("T") and s[1:].isdigit():
+            return int(s[1:])
+        if s.isdigit():
+            return int(s)
+    return 0
+
+def norm_path(p: str) -> str:
+    p = p.strip()
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+mode = os.environ["DESLOPPIFY_EVAL_MODE"]
+min_tier = parse_tier(os.environ.get("DESLOPPIFY_EVAL_MIN_TIER", "T3")) or 3
+cfg_path = os.environ.get("DESLOPPIFY_EVAL_CONFIG", "")
+
+ignored_detectors = set(DEFAULT_IGNORED_DETECTORS)
+allowlist = set()
+if cfg_path and os.path.isfile(cfg_path):
+    with open(cfg_path, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    if "ignored_detectors" in cfg and isinstance(cfg["ignored_detectors"], list):
+        ignored_detectors = {str(d) for d in cfg["ignored_detectors"]}
+    for entry in cfg.get("allowlist") or []:
+        if isinstance(entry, dict):
+            allowlist.add((
+                norm_path(str(entry.get("file", ""))),
+                str(entry.get("detector", "")),
+                str(entry.get("summary", "")).strip(),
+            ))
+
+changed = set()
+changed_path = os.environ.get("DESLOPPIFY_EVAL_CHANGED", "")
+if changed_path and os.path.isfile(changed_path):
+    for line in pathlib.Path(changed_path).read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            changed.add(norm_path(line))
+
+renames_stages = [{}]
+renames_path = os.environ.get("DESLOPPIFY_EVAL_RENAMES", "")
+if renames_path and os.path.isfile(renames_path):
+    for line in pathlib.Path(renames_path).read_text(encoding="utf-8").splitlines():
+        if line == "--":
+            renames_stages.append({})
+        elif "\t" in line:
+            old, new = line.split("\t", 1)
+            renames_stages[-1][norm_path(old)] = norm_path(new)
+
+def resolve_rename(path: str) -> str:
+    # Apply each stage (commits, then the working tree) once, in order; within a stage a chain
+    # cannot occur because git reports one rename per path.
+    for stage in renames_stages:
+        path = stage.get(path, path)
+    return path
+
+def parse_specs(raw: str) -> list[tuple[str, str]]:
+    out = []
+    for line in raw.splitlines():
+        if "=" in line:
+            lang, path = line.split("=", 1)
+            out.append((lang.strip(), path.strip()))
+    return out
+
+def finding_name(item: dict, dict_key, detector: str, raw_file: str, summary: str) -> str:
+    """Stable identity of a finding inside its file.
+
+    desloppify builds ids as "<detector>::<file>::<name>", so the name segment survives a change
+    of summary wording and a rename of the file. Without an id the summary is all there is.
+    """
+    ident = str(item.get("id") or dict_key or "")
+    prefix = f"{detector}::{raw_file}"
+    if ident.startswith(prefix):
+        name = ident[len(prefix):].lstrip(":")
+        # Some detectors name a finding by its line (empty_catch::<line>), so adding lines above it
+        # would change the key and read as a new finding. A trailing line number is dropped from the
+        # key; the evaluator keeps the occurrence count per key, so a second finding of the same
+        # kind in the file is still new (#951). Only up to six digits count as a line, so a longer number
+        # (an id or a hash of the content) keeps the findings it names apart.
+        name = re.sub(r"(?:^|:)\d{1,6}$", "", name)
+        return "id:" + name
+    return "summary:" + summary
+
+def load_findings(
+    lang: str, state_path: str, restrict_changed: bool, rename_map: list | None = None
+) -> dict[tuple[str, str, str, str], list[dict]]:
+    p = pathlib.Path(state_path)
+    if not p.is_file():
+        return {}
+    data = json.loads(p.read_text(encoding="utf-8"))
+    raw = data.get("work_items") or data.get("issues") or data.get("findings") or {}
+    if isinstance(raw, dict):
+        pairs = list(raw.items())
+    else:
+        pairs = [(None, item) for item in raw]
+    out: dict[tuple[str, str, str, str], list[dict]] = collections.defaultdict(list)
+    for dict_key, item in pairs:
+        if not isinstance(item, dict):
+            continue
+        if item.get("status", "open") != "open":
+            continue
+        tier = parse_tier(item.get("tier"))
+        if tier < min_tier:
+            continue
+        detector = str(item.get("detector", ""))
+        if detector in ignored_detectors:
+            continue
+        raw_file = norm_path(str(item.get("file", "")))
+        file_path = resolve_rename(raw_file) if rename_map else raw_file
+        if restrict_changed and file_path not in changed:
+            continue
+        summary = str(item.get("summary", "")).strip()
+        if (file_path, detector, summary) in allowlist:
+            continue
+        key = (lang, file_path, detector, finding_name(item, dict_key, detector, raw_file, summary))
+        out[key].append({"lang": lang, "tier": tier, "detector": detector, "file": file_path, "summary": summary})
+    return out
+
+head_specs = parse_specs(os.environ.get("DESLOPPIFY_EVAL_HEAD_SPECS", ""))
+base_specs = dict(parse_specs(os.environ.get("DESLOPPIFY_EVAL_BASE_SPECS", "")))
+
+failures = []
+for lang, head_path in head_specs:
+    head_items = load_findings(lang, head_path, restrict_changed=(mode == "ratchet"))
+    if mode == "ratchet":
+        base_items = load_findings(lang, base_specs.get(lang, ""), restrict_changed=True, rename_map=renames_stages)
+        for key, head_list in head_items.items():
+            base_count = len(base_items.get(key, []))
+            if len(head_list) > base_count:
+                failures.extend(head_list[base_count:])
+    else:
+        for head_list in head_items.values():
+            failures.extend(head_list)
+
+if failures:
+    failures.sort(key=lambda x: (x["lang"], x["file"], x["detector"], x["summary"]))
+    print(f"ERROR: DESLOPPIFY_GATE_FAILED ({mode} mode): {len(failures)} actionable issue(s):", file=sys.stderr)
+    for f in failures:
+        print(f"  - [{f['lang']}/{f['detector']} T{f['tier']}] {f['file']}: {f['summary']}", file=sys.stderr)
+    print("\nFix the findings above (or add a narrow allowlist entry in .github/ci/desloppify.json) and re-run.", file=sys.stderr)
+    sys.exit(1)
+
+langs_label = ", ".join(lang for lang, _ in head_specs)
+if mode == "ratchet":
+    print(f"desloppify ratchet: ok ({langs_label}; {len(changed)} changed file(s), 0 new T{min_tier}+ issues)")
+else:
+    print(f"desloppify full: ok ({langs_label}; 0 open T{min_tier}+ issues)")
+PY
+
+  ci_desloppify_cleanup
+  trap - EXIT
+  _cd_base_worktree=''
+  _cd_head_worktree=''
+  _cd_tmp_dir=''
+  _cd_dsl_target=''
+  _cd_dsl_backup=''
+  return "$cd_eval_rc"
+}
+
+ci_desloppify_main() {
+  local cd_repo_dir
+  cd_repo_dir="$(ci_desloppify_repo_dir)"
+  ci_desloppify_run "$cd_repo_dir"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  ci_desloppify_main
+fi

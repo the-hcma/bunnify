@@ -11,6 +11,7 @@ targets=(
   scripts/bunnify-server
   test_integration
   test_packaging
+  .github/ci/desloppify
 )
 
 if [ -d scripts ]; then
