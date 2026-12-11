@@ -117,6 +117,13 @@ class Handlers:
             f"https -> {describe_handler(self.https)}"
         )
 
+    def who(self) -> str:
+        """Who took the links over, in words for the alert (``Edge``, or per scheme)."""
+        http, https = browser_name(self.http), browser_name(self.https)
+        if _same_app(http, https):
+            return http
+        return f"http goes to {http} and https to {https}"
+
 
 @dataclass(frozen=True)
 class GuardState:
@@ -130,6 +137,27 @@ class GuardState:
 SYSTEM_DEFAULT = "the system default"
 """What stands for a scheme with no Launch Services entry: macOS then hands it
 to its built-in default browser, so "no handler" would be wrong."""
+
+
+KNOWN_BROWSERS = {
+    "com.microsoft.edgemac": "Edge",
+    "com.google.chrome": "Chrome",
+    "com.apple.safari": "Safari",
+    "org.mozilla.firefox": "Firefox",
+    "com.brave.browser": "Brave",
+    "company.thebrowser.browser": "Arc",
+    "com.operasoftware.opera": "Opera",
+    "com.vivaldi.vivaldi": "Vivaldi",
+    BUNDLE_ID: "Bunnify Links",
+}
+"""Bundle ids of common browsers and the name a person knows them by."""
+
+
+def browser_name(identifier: str | None) -> str:
+    """A browser's everyday name, else its bundle id, else the system default."""
+    if not identifier:
+        return SYSTEM_DEFAULT
+    return KNOWN_BROWSERS.get(identifier.lower(), identifier)
 
 
 def describe_handler(identifier: str | None) -> str:
@@ -386,11 +414,22 @@ def question(handlers: Handlers) -> tuple[str, str]:
     """The alert's title and text."""
     return (
         "Bunnify Links is no longer your default web browser",
-        f"Links now go to another app ({handlers.describe()}), so clicked links "
-        "skip your url_rules.\n\nDid you change this on purpose?\n\n"
+        f"{_links_now_go(handlers)}, so clicked links skip your url_rules."
+        "\n\nDid you change this on purpose?\n\n"
         f"To restore it: {SETTINGS_PATH}. macOS asks you to confirm the change "
         "itself.",
     )
+
+
+def _links_now_go(handlers: Handlers) -> str:
+    if _same_app(browser_name(handlers.http), browser_name(handlers.https)):
+        return f"Links now go to {handlers.who()}"
+    return f"Links are split between apps: {handlers.who()}"
+
+
+def _same_app(first: str, second: str) -> bool:
+    """Whether two names are one app; bundle ids differ only by case sometimes."""
+    return first.lower() == second.lower()
 
 
 def _is_links(identifier: str | None) -> bool:
