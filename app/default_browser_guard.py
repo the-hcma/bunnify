@@ -331,7 +331,9 @@ def run_check(
         state.last_prompted is not None
         and moment - state.last_prompted < PROMPT_INTERVAL_S
     ):
-        _save_state(path, state)
+        # Leave last_checked alone: advancing it here (a restart soon after an
+        # alert) would push the next hourly check, and so the promised
+        # "tomorrow" reminder, a day past the prompt interval.
         return Outcome.QUIET
     _save_state(
         path,

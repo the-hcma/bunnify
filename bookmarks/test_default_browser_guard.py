@@ -307,6 +307,36 @@ class RunCheckTests(TestCase):
             )
             self.assertEqual(len(recorder.asked), 2)
 
+    def test_a_restart_after_an_alert_does_not_postpone_the_reminder(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            write_state(path, GuardState(was_default=True))
+            recorder = _Recorder(Choice.LATER)
+            start = 5_000_000.0
+            _run(path, recorder, handlers=EDGE, now=start)
+            # A restart 23 hours later checks once without the due gate.
+            restart = start + PROMPT_INTERVAL_S - 3600
+            self.assertEqual(
+                _run(path, recorder, handlers=EDGE, now=restart), Outcome.QUIET
+            )
+            # The hourly poll at hour 24 is due and asks again.
+            self.assertEqual(
+                run_check(
+                    installed=True,
+                    ask=recorder.ask,
+                    open_settings=recorder.open_settings,
+                    enabled=lambda: True,
+                    handlers=lambda: EDGE,
+                    rules_configured=lambda: False,
+                    stop_checking=recorder.stop,
+                    state_path=path,
+                    now=start + PROMPT_INTERVAL_S,
+                    only_if_due=True,
+                ),
+                Outcome.ASKED_LATER,
+            )
+            self.assertEqual(len(recorder.asked), 2)
+
     def test_restore_opens_settings_and_switches_nothing(self) -> None:
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "state.json"
