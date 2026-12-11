@@ -311,7 +311,7 @@ Positional arguments after `--complete-param KEY` are already-filled parameters;
 
 ## Bookmark examples
 
-Shipped example (`bunnify.json.example`, bundled into installed wheels as `app/data/bookmarks.example.json`) includes GitHub shortcuts with `complete` markers (org-scoped repos, PRs, issues, merge queue, and Graphite review links). Copy or merge into your personal file when upgrading an existing install:
+Shipped example (`bunnify.json.example`, bundled into installed wheels as `app/data/bookmarks.example.json`) includes GitHub shortcuts with `complete` markers (org-scoped repos, PRs, issues, and merge queue links). Copy or merge into your personal file when upgrading an existing install:
 
 ```bash
 cp bunnify.json.example ~/.config/bunnify/bookmarks.json
