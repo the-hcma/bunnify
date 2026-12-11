@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.7.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.6.2...bunnify-v1.7.0) (2026-12-11)
+
+
+### Features
+
+* **links:** ask when another app takes over as the default web browser ([#674](https://github.com/the-hcma/bunnify/issues/674)) ([3679716](https://github.com/the-hcma/bunnify/commit/367971632ea2baa3210d95df55842553fc31c040))
+
+
+### Bug Fixes
+
+* **upgrade:** warn when PyPI does not list a release GitHub already has ([#673](https://github.com/the-hcma/bunnify/issues/673)) ([d47ee32](https://github.com/the-hcma/bunnify/commit/d47ee32ef87f73b265cfd7d9c31ed4183bda73cd))
+
 ## [1.6.2](https://github.com/the-hcma/bunnify/compare/bunnify-v1.6.1...bunnify-v1.6.2) (2026-12-06)
 
 

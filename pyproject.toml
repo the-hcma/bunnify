@@ -1,6 +1,6 @@
 [project]
 name = "bunnify"
-version = "1.6.2"
+version = "1.7.0"
 description = "Smart bookmark manager and URL shortcut system"
 readme = "README.md"
 license = "MIT"
