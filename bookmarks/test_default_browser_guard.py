@@ -87,7 +87,7 @@ class HandlersTests(TestCase):
     def test_describe_names_a_missing_handler(self) -> None:
         self.assertEqual(
             EDGE.describe(),
-            "http -> the system default, https -> com.microsoft.edgemac",
+            "http -> the system default, https -> Edge",
         )
 
     def test_read_handlers_looks_up_each_scheme(self) -> None:
@@ -532,7 +532,7 @@ class StatusLinesTests(TestCase):
             status_lines(EDGE, enabled=False),
             [
                 "default_browser: not Bunnify Links "
-                "(http -> the system default, https -> com.microsoft.edgemac)",
+                "(http -> the system default, https -> Edge)",
                 "default_browser_check: off",
             ],
         )

@@ -6262,7 +6262,7 @@ class ConfigUnitTests(TestCase):
                 edge,
                 None,
                 "default_browser: not Bunnify Links "
-                "(http -> the system default, https -> com.microsoft.edgemac)",
+                "(http -> the system default, https -> Edge)",
                 "on",
             ),
             (ours, "default_browser_check = false\n", None, "off"),

@@ -161,8 +161,8 @@ def browser_name(identifier: str | None) -> str:
 
 
 def describe_handler(identifier: str | None) -> str:
-    """The app that handles a scheme, or the system default when none is recorded."""
-    return identifier or SYSTEM_DEFAULT
+    """The app that handles a scheme by its common name, or the system default."""
+    return browser_name(identifier)
 
 
 def read_handlers(*, detect: Callable[[str], str | None] | None = None) -> Handlers:
