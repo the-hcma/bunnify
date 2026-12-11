@@ -314,13 +314,9 @@ def _default_browser_check(
     )
     http_default = bool(http_id) and str(http_id).lower() == BUNDLE_ID
     https_id = (
-        BUNDLE_ID
-        if https_default
-        else (
-            https_default_id()
-            if https_default_id is not None
-            else detect_default_browser_id(scheme="https")
-        )
+        https_default_id()
+        if https_default_id is not None
+        else detect_default_browser_id(scheme="https")
     )
     # Judge from what was just read, so the verdict and the "now:" details agree
     # even when the default changes while the doctor runs its probes.

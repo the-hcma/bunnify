@@ -303,6 +303,15 @@ class LinksChecksTests(SimpleTestCase):
         self.assertEqual(check.state, "ok")
         self.assertNotIn("skip url_rules", check.detail)
 
+    def test_a_default_lost_during_the_probes_is_not_reported_as_ok(self) -> None:
+        # The app probe saw Bunnify Links as the default for both schemes, but
+        # https was taken over before the handlers were read again.
+        check = _by_id(
+            self._checks(_status(is_default=True), https_default="com.apple.Safari")
+        )["links_default_browser"]
+        self.assertEqual(check.state, "warn")
+        self.assertIn("https -> com.apple.Safari", check.detail)
+
     def test_any_recent_log_record_is_a_failure_warning(self) -> None:
         # The app writes the log only from its error handler, and a failure
         # message need not contain the word "error".
