@@ -63,6 +63,7 @@ def _run(
     rules: bool = False,
 ) -> Outcome:
     return run_check(
+        readable=lambda: True,
         installed=installed,
         ask=recorder.ask,
         open_settings=recorder.open_settings,
@@ -185,6 +186,7 @@ class RunCheckTests(TestCase):
 
             def tick(now: float) -> Outcome:
                 return run_check(
+                    readable=lambda: True,
                     installed=True,
                     ask=recorder.ask,
                     open_settings=recorder.open_settings,
@@ -210,6 +212,7 @@ class RunCheckTests(TestCase):
 
             def tick(now: float) -> Outcome:
                 return run_check(
+                    readable=lambda: True,
                     installed=True,
                     ask=recorder.ask,
                     open_settings=recorder.open_settings,
@@ -322,6 +325,7 @@ class RunCheckTests(TestCase):
             # The hourly poll at hour 24 is due and asks again.
             self.assertEqual(
                 run_check(
+                    readable=lambda: True,
                     installed=True,
                     ask=recorder.ask,
                     open_settings=recorder.open_settings,
@@ -336,6 +340,26 @@ class RunCheckTests(TestCase):
                 Outcome.ASKED_LATER,
             )
             self.assertEqual(len(recorder.asked), 2)
+
+    def test_an_unreadable_handler_file_is_not_a_takeover(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            write_state(path, GuardState(was_default=True))
+            recorder = _Recorder()
+            outcome = run_check(
+                installed=True,
+                ask=recorder.ask,
+                open_settings=recorder.open_settings,
+                enabled=lambda: True,
+                handlers=lambda: Handlers(http=None, https=None),
+                readable=lambda: False,
+                rules_configured=lambda: False,
+                state_path=path,
+                now=1_000_000.0,
+            )
+            self.assertEqual(outcome, Outcome.UNREADABLE)
+            self.assertEqual(recorder.asked, [])
+            self.assertIsNone(read_state(path).last_prompted)
 
     def test_restore_opens_settings_and_switches_nothing(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -355,6 +379,7 @@ class RunCheckTests(TestCase):
                 raise OSError("read-only")
 
             outcome = run_check(
+                readable=lambda: True,
                 installed=True,
                 ask=lambda _handlers: Choice.CHANGED_ON_PURPOSE,
                 open_settings=lambda: None,
@@ -387,6 +412,7 @@ class RunCheckTests(TestCase):
             write_state(path, GuardState(was_default=True))
             recorder = _Recorder(Choice.CHANGED_ON_PURPOSE)
             outcome = run_check(
+                readable=lambda: True,
                 installed=True,
                 ask=recorder.ask,
                 open_settings=recorder.open_settings,
@@ -401,6 +427,7 @@ class RunCheckTests(TestCase):
                 "[hosts.box]", (Path(tmp) / "bunnify" / "config.toml").read_text()
             )
             again = run_check(
+                readable=lambda: True,
                 installed=True,
                 ask=recorder.ask,
                 open_settings=recorder.open_settings,

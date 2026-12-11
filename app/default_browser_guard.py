@@ -31,7 +31,11 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from app.browser_launch import BrowserLaunchError, detect_default_browser_id
+from app.browser_launch import (
+    BrowserLaunchError,
+    detect_default_browser_id,
+    launch_services_readable,
+)
 from app.config import (
     current_host,
     data_dir,
@@ -90,6 +94,7 @@ class Outcome(Enum):
     NOT_INSTALLED = "not-installed"
     OK = "ok"
     QUIET = "quiet"
+    UNREADABLE = "unreadable"
     UNUSED = "unused"
 
 
@@ -275,6 +280,7 @@ def run_check(
     open_settings: Callable[[], None],
     enabled: Callable[[], bool] | None = None,
     handlers: Callable[[], Handlers] | None = None,
+    readable: Callable[[], bool] | None = None,
     rules_configured: Callable[[], bool] | None = None,
     stop_checking: Callable[[], None] | None = None,
     state_path: Path | None = None,
@@ -315,6 +321,10 @@ def run_check(
             ),
         )
         return Outcome.OK
+    if not (readable or launch_services_readable)():
+        # "No handler" from an unreadable file is not a confirmed takeover: say
+        # nothing, keep the prompt allowance, and look again at the next tick.
+        return Outcome.UNREADABLE
     state = GuardState(
         was_default=state.was_default,
         last_checked=moment,
