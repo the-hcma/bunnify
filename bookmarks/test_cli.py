@@ -1981,7 +1981,6 @@ class ConfigUnitTests(TestCase):
             self.assertIn("gh", payload)
             self.assertIn("ih", payload)
             self.assertIn("ihh", payload)
-            self.assertIn("gpr", payload)
             self.assertIn("mqh", payload)
             self.assertIn("repoh", payload)
             self.assertIn("yt", payload)
@@ -6549,12 +6548,11 @@ class ConfigUnitTests(TestCase):
                 params=("phrase",),
             ),
             KeyEntry(
-                key="hgpr",
+                key="hpr",
                 description=(
-                    "Graphite PR review for the-hcma org "
-                    "(Usage: hgpr <repo> <pr_number>)"
+                    "GitHub PR for the-hcma org (Usage: hpr <repo> <pr_number>)"
                 ),
-                url="https://app.graphite.com/github/pr/the-hcma/#{repo}/#{pr_number}",
+                url="https://github.com/the-hcma/#{repo}/pull/#{pr_number}",
                 params=("repo", "pr_number"),
             ),
         ]

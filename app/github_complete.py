@@ -50,7 +50,7 @@ _refresh_thread: threading.Thread | None = None
 _warn_throttle: dict[str, float] = {}
 
 _GITHUB_ORG_REPO = re.compile(
-    r"(?:github\.com|graphite\.com/github/pr)/([^/#{}]+)/#\{repo\}",
+    r"github\.com/([^/#{}]+)/#\{repo\}",
     re.IGNORECASE,
 )
 
