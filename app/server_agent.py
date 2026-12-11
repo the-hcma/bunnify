@@ -20,6 +20,7 @@ from typing import Literal
 from urllib.parse import urlparse
 from xml.sax.saxutils import escape
 
+from app.atomic_write import write_text_atomic
 from app.client import HealthStatus, check_health, fetch_health
 from app.config import run_dir
 from app.local_server import port_is_free, stop_local_server
@@ -1102,11 +1103,11 @@ def _write_plist(
     pinned: bool = False,
 ) -> None:
     plist.parent.mkdir(parents=True, exist_ok=True)
-    plist.write_text(
+    write_text_atomic(
+        plist,
         format_agent_plist(
             home=home, program_arguments=program_arguments, pinned=pinned
         ),
-        encoding="utf-8",
     )
 
 

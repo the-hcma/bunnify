@@ -6,10 +6,8 @@ import functools
 import os
 import re
 import socket
-import stat
 import subprocess
 import sys
-import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import resources
@@ -19,6 +17,7 @@ from typing import Literal
 import click
 import tomlkit
 
+from app.atomic_write import write_bytes_atomic, write_text_atomic
 from app.client import DEFAULT_BASE_URL
 
 BOOKMARKS_ENV_VAR = "BUNNIFY_BOOKMARKS"
@@ -240,50 +239,14 @@ def read_toml_document(path: Path) -> tomlkit.TOMLDocument:
 def write_toml_document(path: Path, document: tomlkit.TOMLDocument) -> None:
     """Persist ``document`` to ``path`` (parent directories created).
 
-    The file is replaced atomically (temp file in the same directory, flushed
-    to disk, then ``os.replace``), so a concurrent reader never sees a partial
-    file and a crash mid-write leaves the previous contents in place. (The
-    directory entry itself is not fsynced, so a power loss right after the
-    rename can still lose the update, but not the other saved keys.)
+    The file is replaced atomically (see :func:`app.atomic_write.write_bytes_atomic`):
+    a concurrent reader never sees a partial file, a crash mid-write leaves the
+    previous contents in place, a symlinked config is written through to its target
+    and an existing file keeps its mode.
     """
-    # Write through a symlinked config (for example one managed from a dotfiles
-    # repository) instead of replacing the link with a regular file.
-    path = path.resolve()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-    # A file that already exists keeps its own mode (applied before any content
-    # is written, from an owner-only start, so it is never readable more widely
-    # than the file it replaces). A new file is created 0o666 and the kernel
-    # applies the umask, exactly as ``write_text`` would, without touching the
-    # process-wide umask.
-    try:
-        existing_mode: int | None = stat.S_IMODE(path.stat().st_mode)
-    except FileNotFoundError:
-        existing_mode = None
-    handle = os.open(
-        temp,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-        0o600 if existing_mode is not None else 0o666,
-    )
-    try:
-        if existing_mode is not None and hasattr(os, "fchmod"):
-            os.fchmod(handle, existing_mode)
-        stream = os.fdopen(handle, "w", encoding="utf-8")
-    except BaseException:
-        os.close(handle)  # nothing owns the descriptor yet
-        temp.unlink(missing_ok=True)
-        raise
-    try:
-        with stream:
-            text = tomlkit.dumps(document)
-            # Removing the last table can leave a trailing blank line.
-            stream.write(text.rstrip("\n") + "\n" if text.strip() else text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp, path)
-    except BaseException:
-        temp.unlink(missing_ok=True)
-        raise
+    text = tomlkit.dumps(document)
+    # Removing the last table can leave a trailing blank line.
+    write_text_atomic(path, text.rstrip("\n") + "\n" if text.strip() else text)
 
 
 def set_config_value(
@@ -937,7 +900,7 @@ def seed_bookmarks_from_example(dest: Path) -> Path:
             f"{EXAMPLE_BOOKMARKS_NAME} or {example_bookmarks_path()})"
         )
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(payload)
+    write_bytes_atomic(dest, payload)
     return dest
 
 
@@ -964,7 +927,7 @@ def seed_config_from_example(dest: Path) -> Path:
             f"{EXAMPLE_CONFIG_NAME} or {example_config_path()})"
         )
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(payload)
+    write_bytes_atomic(dest, payload)
     return dest
 
 
