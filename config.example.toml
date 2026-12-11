@@ -72,6 +72,14 @@ spotty_bunny_hotkey = "auto"
 # a default profile.
 # default_browser_prompt = false
 
+# macOS: Spotty Bunny asks, at login and then daily (at most once a day), when
+# another app has taken over as the default web browser from Bunnify Links, so
+# clicked links skip your url_rules. It only asks if you use the routing (this
+# check has seen the app as the default, or url_rules are set). Answering "I changed it on
+# purpose" sets this to false for this machine; set it yourself to turn the
+# check off everywhere, or under [hosts.<name>] for one machine.
+# default_browser_check = false
+
 # Route links that are only text (not shortcuts) to a browser and profile:
 #   bunnify route https://github.com/brk-tech-labs/engage
 # The first rule whose `match` fits wins. `match` is a case-insensitive glob

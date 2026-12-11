@@ -68,6 +68,8 @@ class LinksChecksTests(SimpleTestCase):
         run=_run_ok,  # noqa: ANN001
         log: str | None = None,
         http_default: str | None = BUNDLE_ID,
+        https_default: str | None = BUNDLE_ID,
+        watch_enabled: bool | None = True,
         rules: list | None = None,
         has_default: bool = True,
         profile_count=lambda: None,  # noqa: ANN001 - never read the real browsers
@@ -89,6 +91,10 @@ class LinksChecksTests(SimpleTestCase):
                     run=run,
                     log_path=log_path,
                     http_default_id=lambda: http_default,
+                    https_default_id=lambda: https_default,
+                    watch_enabled=(
+                        None if watch_enabled is None else lambda: watch_enabled
+                    ),
                     profile_count=profile_count,
                     profile_facts=profile_facts,
                     current_env={},  # never this shell's real overrides
@@ -120,6 +126,7 @@ class LinksChecksTests(SimpleTestCase):
                 "links_env",
                 "links_profile_access",
                 "links_default_browser",
+                "links_default_browser_watch",
                 "links_log",
             ],
         )
@@ -277,12 +284,33 @@ class LinksChecksTests(SimpleTestCase):
         self.assertIn("probed in this shell's environment", check.detail)
 
     def test_not_the_default_browser_and_an_old_handler_are_warnings(self) -> None:
-        checks = self._checks(_status(is_default=False, current=False))
+        checks = self._checks(
+            _status(is_default=False, current=False),
+            https_default="com.apple.Safari",
+        )
         by_id = _by_id(checks)
         self.assertEqual(by_id["links_default_browser"].state, "warn")
         self.assertIn("Default web browser", by_id["links_default_browser"].fix or "")
         self.assertEqual(by_id["links_version"].state, "warn")
         self.assertTrue(overall_ok(checks))
+
+    def test_a_default_restored_during_the_probes_is_not_reported_as_lost(
+        self,
+    ) -> None:
+        # The app probe saw "not the default", but the handlers read afterwards
+        # are Bunnify Links for both schemes: the verdict follows what was read.
+        check = _by_id(self._checks(_status(is_default=False)))["links_default_browser"]
+        self.assertEqual(check.state, "ok")
+        self.assertNotIn("skip url_rules", check.detail)
+
+    def test_a_default_lost_during_the_probes_is_not_reported_as_ok(self) -> None:
+        # The app probe saw Bunnify Links as the default for both schemes, but
+        # https was taken over before the handlers were read again.
+        check = _by_id(
+            self._checks(_status(is_default=True), https_default="com.apple.Safari")
+        )["links_default_browser"]
+        self.assertEqual(check.state, "warn")
+        self.assertIn("https -> com.apple.Safari", check.detail)
 
     def test_any_recent_log_record_is_a_failure_warning(self) -> None:
         # The app writes the log only from its error handler, and a failure
@@ -340,6 +368,52 @@ class LinksChecksTests(SimpleTestCase):
             "links_default_browser"
         ]
         self.assertEqual(neither.state, "warn")
+
+    def test_a_mismatch_reports_the_current_handlers(self) -> None:
+        check = _by_id(
+            self._checks(
+                _status(is_default=False),
+                http_default=None,
+                https_default="com.microsoft.edgemac",
+            )
+        )["links_default_browser"]
+        self.assertEqual(check.state, "warn")
+        self.assertIn(
+            "now: http -> the system default, https -> com.microsoft.edgemac",
+            check.detail,
+        )
+
+    def test_the_default_browser_check_is_reported_on_or_off(self) -> None:
+        on = _by_id(self._checks(_status(), watch_enabled=True))[
+            "links_default_browser_watch"
+        ]
+        self.assertEqual(on.state, "ok")
+        self.assertIn("a running Spotty Bunny asks at login and daily", on.detail)
+        off = _by_id(self._checks(_status(), watch_enabled=False))[
+            "links_default_browser_watch"
+        ]
+        self.assertEqual(off.state, "skip")
+        self.assertIn("default_browser_check = false", off.detail)
+
+    def test_the_check_setting_is_read_with_the_links_apps_recorded_environment(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            config = Path(tmp) / "bunnify" / "config.toml"
+            config.parent.mkdir()
+            config.write_text(
+                "[hosts.box]\ndefault_browser_check = false\n", encoding="utf-8"
+            )
+            recorded = {"BUNNIFY_HOST": "box", "XDG_CONFIG_HOME": tmp}
+            off = _by_id(self._checks(_status(route_env=recorded), watch_enabled=None))[
+                "links_default_browser_watch"
+            ]
+            elsewhere = {"BUNNIFY_HOST": "other", "XDG_CONFIG_HOME": tmp}
+            on = _by_id(self._checks(_status(route_env=elsewhere), watch_enabled=None))[
+                "links_default_browser_watch"
+            ]
+        self.assertEqual(off.state, "skip")
+        self.assertEqual(on.state, "ok")
 
 
 class FallbackCheckTests(SimpleTestCase):
@@ -552,6 +626,8 @@ class ProfileFactsBeforeRouteProbeTests(SimpleTestCase):
                     run=run,
                     log_path=Path(tmp) / "none.log",
                     http_default_id=lambda: BUNDLE_ID,
+                    https_default_id=lambda: BUNDLE_ID,
+                    watch_enabled=lambda: True,
                     profile_count=lambda: None,
                     profile_facts=facts,
                     current_env={},

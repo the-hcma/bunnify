@@ -143,6 +143,21 @@ def build_script(bunnify: str, env: Mapping[str, str] | None = None) -> str:
     )
 
 
+def app_environment(route_env: Mapping[str, str] | None) -> dict[str, str] | None:
+    """This process's environment as the app sees it: only its recorded overrides.
+
+    The app runs ``bunnify`` with the :data:`ROUTE_ENV_VARS` it was built with and
+    none of this process's own (a Finder-launched app inherits neither a shell's
+    nor the login agent's). ``None`` (an app that predates the record) means this
+    process's own environment.
+    """
+    if route_env is None:
+        return None
+    environ = {k: v for k, v in os.environ.items() if k not in ROUTE_ENV_VARS}
+    environ.update(route_env)
+    return environ
+
+
 def handler_app_path(*, home: Path | None = None) -> Path:
     """Where the app is installed: ``~/Applications/Bunnify Links.app``."""
     return (home if home is not None else Path.home()) / "Applications" / APP_NAME

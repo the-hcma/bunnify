@@ -6214,6 +6214,27 @@ class SpottyBunnyUpdateTests(SimpleTestCase):
         self.assertIsNone(pypi_cache_lag_notice(None, "1.6.2"))
         self.assertIsNone(pypi_cache_lag_notice("bogus", "1.6.2"))
 
+    def test_overlay_checks_the_default_browser_at_login_and_daily(self) -> None:
+        from pathlib import Path
+
+        source = Path("app/spotty_bunny_app.py").read_text(encoding="utf-8")
+        self.assertIn("def checkDefaultBrowser_(self, _timer)", source)
+        self.assertIn("def pollDefaultBrowser_(self, _timer)", source)
+        self.assertIn('(FIRST_CHECK_DELAY_S, "checkDefaultBrowser:", False)', source)
+        # The repeating tick only asks whether a check is due: a plain 24 hour
+        # timer drifts while the Mac sleeps.
+        self.assertIn('(POLL_INTERVAL_S, "pollDefaultBrowser:", True)', source)
+        self.assertIn("_check_default_browser(only_if_due=True)", source)
+        self.assertIn("_schedule_default_browser_checks(controller)", source)
+        # A refused opt-out is shown, not swallowed, and the rules are read the way
+        # the Links app reads them (with the overrides it was built with).
+        self.assertIn("outcome is Outcome.ASKED_STOP_FAILED", source)
+        self.assertIn("app_environment(handler.route_env)", source)
+        # An unattended check must never take the overlay down.
+        self.assertIn('logger.warning("default browser check failed"', source)
+        # macOS only lets the person change the default: open Settings, switch nothing.
+        self.assertNotIn("set_default_browser", source)
+
     def test_read_cached_update_status_malformed_cache(self) -> None:
         from app.spotty_bunny_update import read_cached_update_status
 

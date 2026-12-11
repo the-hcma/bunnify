@@ -123,6 +123,24 @@ def _mac_launch_services_plist(home: Path) -> Path:
     )
 
 
+def launch_services_readable(*, home: Path | None = None) -> bool:
+    """False when the macOS handler file exists but cannot be read or parsed.
+
+    ``detect_default_browser_id`` answers ``None`` both for "the system default"
+    and for a file it could not read; this tells the two apart. A missing file
+    is readable here: no choice was ever recorded, so Safari handles links.
+    """
+    path = _mac_launch_services_plist(home or Path.home())
+    try:
+        with path.open("rb") as handle:
+            plistlib.load(handle)
+    except FileNotFoundError:
+        return True
+    except OSError, plistlib.InvalidFileException, ValueError, ExpatError:
+        return False
+    return True
+
+
 def detect_default_browser_id(
     *,
     platform: str | None = None,

@@ -686,6 +686,36 @@ def run_stop(
     log(colors.ok(f"Stopped local Bunnify at {base_url}"))
 
 
+def _log_default_browser_status(
+    *,
+    print_fn: Callable[[str], None],
+    theme: Theme | None = None,
+    env_path: Path | None = None,
+) -> None:
+    """Say who handles web links when the Bunnify Links app is installed (macOS)."""
+    if sys.platform != "darwin":
+        return
+    from app.default_browser_guard import check_enabled, read_handlers, status_lines
+    from app.url_handler_app import app_environment, handler_status
+
+    handler = handler_status(check_bunnify=False)
+    if not handler.installed:
+        return
+    colors = theme if theme is not None else Theme(enabled=False)
+    handlers = read_handlers()
+    # The running guard reads the Links app's configuration, so report that one.
+    # Only when the app recorded no overrides does ``--env-file`` apply.
+    environ = app_environment(handler.route_env)
+    current, watching = status_lines(
+        handlers,
+        enabled=check_enabled(
+            env_path=env_path if environ is None else None, environ=environ
+        ),
+    )
+    print_fn(colors.ok(current) if handlers.ok else colors.warn(current))
+    print_fn(watching)
+
+
 def run_status(
     *,
     environ: dict[str, str] | None = None,
@@ -2919,9 +2949,13 @@ def main(
                 )
             )
         if status_requested or shortcut_args == ("status",):
-            raise SystemExit(
-                run_status(env_path=env_file, print_fn=click.echo, theme=theme)
+            status_code = run_status(
+                env_path=env_file, print_fn=click.echo, theme=theme
             )
+            _log_default_browser_status(
+                print_fn=click.echo, theme=theme, env_path=env_file
+            )
+            raise SystemExit(status_code)
         if setup_requested or shortcut_args == ("setup",):
             run_setup(
                 prompt_fn=prompt_fn,

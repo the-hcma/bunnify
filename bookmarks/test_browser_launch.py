@@ -240,6 +240,19 @@ class ProfileLookupTests(SimpleTestCase):
                     msg=repr(payload),
                 )
 
+    def test_launch_services_readable_tells_a_broken_file_from_no_choice(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self.assertTrue(browser_launch.launch_services_readable(home=home))
+            plist = browser_launch._mac_launch_services_plist(home)
+            plist.parent.mkdir(parents=True)
+            plist.write_bytes(plistlib.dumps({"LSHandlers": []}))
+            self.assertTrue(browser_launch.launch_services_readable(home=home))
+            plist.write_bytes(b"bplist00\x00\x01garbage")
+            self.assertFalse(browser_launch.launch_services_readable(home=home))
+            plist.write_bytes(b"")
+            self.assertFalse(browser_launch.launch_services_readable(home=home))
+
     def test_non_list_ls_handlers_means_unknown_default_browser(self) -> None:
         for handlers in ("x", {"a": 1}, 7, True):  # plists have no null type
             with tempfile.TemporaryDirectory() as tmp:
