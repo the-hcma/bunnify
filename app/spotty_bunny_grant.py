@@ -20,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from app.atomic_write import write_text_atomic
 from app.config import data_dir
 
 ACCESSIBILITY_PANE = "Accessibility (“Device Control and Data Access” on macOS 27+)"
@@ -277,7 +278,7 @@ def record_grant(
     path = _grant_path(grant_dir)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(asdict(identity)) + "\n", encoding="utf-8")
+        write_text_atomic(path, json.dumps(asdict(identity)) + "\n")
     except OSError as exc:
         logger.warning("could not record the TCC grant identity: %s", exc)
         return False

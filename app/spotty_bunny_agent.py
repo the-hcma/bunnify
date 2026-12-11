@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from app.atomic_write import write_text_atomic
 from app.browser_default import load_default_browser
 from app.browser_launch import (
     BrowserLaunchError,
@@ -1849,9 +1850,8 @@ def _substitute_shell_vars(text: str, values: Mapping[str, str]) -> str:
 
 def _write_plist(plist: Path, *, home: Path, program_arguments: Sequence[str]) -> None:
     plist.parent.mkdir(parents=True, exist_ok=True)
-    plist.write_text(
-        format_agent_plist(home=home, program_arguments=program_arguments),
-        encoding="utf-8",
+    write_text_atomic(
+        plist, format_agent_plist(home=home, program_arguments=program_arguments)
     )
 
 
