@@ -8,6 +8,16 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      publish_pypi:
+        description: Publish the dispatch ref to PyPI (recovery when release_created was missed)
+        type: boolean
+        default: false
+      ref:
+        description: Optional git ref to publish (tag or SHA); defaults to the dispatch SHA
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -17,6 +27,9 @@ permissions:
 jobs:
   release-please:
     name: Release Please
+    # Skip when this run is only a forced PyPI publish (Release Please often fails here
+    # when Actions cannot open PRs; that must not block the recovery publish job).
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.publish_pypi == true) }}
     runs-on: ubuntu-latest
     outputs:
       pr: ${{ steps.release.outputs.pr }}
@@ -210,7 +223,14 @@ jobs:
   publish-pypi:
     name: Publish PyPI
     needs: release-please
-    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    if: >-
+      always() &&
+      !cancelled() &&
+      (
+        (needs.release-please.result == 'success' &&
+          needs.release-please.outputs.release_created == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish_pypi == true)
+      )
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -220,6 +240,38 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ref: >-
+            ${{ github.event_name == 'workflow_dispatch'
+              && inputs.publish_pypi == true && inputs.ref != ''
+              && inputs.ref || github.sha }}
+
+      - name: Guard forced publish ref
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_pypi == true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          commit="$(git rev-parse HEAD)"
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "ERROR: forced publish ref $commit is not an ancestor of origin/main" >&2
+            exit 1
+          fi
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          expected_tag="bunnify-v${version}"
+          if ! git rev-parse -q --verify "refs/tags/${expected_tag}" >/dev/null; then
+            # Tag may only exist on the remote after a recovery `gh release create`.
+            git fetch --no-tags origin "refs/tags/${expected_tag}:refs/tags/${expected_tag}" || true
+          fi
+          if ! git rev-parse -q --verify "refs/tags/${expected_tag}" >/dev/null; then
+            echo "ERROR: forced publish requires tag ${expected_tag} for version ${version}" >&2
+            exit 1
+          fi
+          tag_commit="$(git rev-list -n 1 "${expected_tag}")"
+          if [[ "$tag_commit" != "$commit" ]]; then
+            echo "ERROR: HEAD $commit is not ${expected_tag} ($tag_commit)" >&2
+            exit 1
+          fi
+          echo "Forced publish OK: ${expected_tag} -> ${commit}"
 
       - name: Install uv
         uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
@@ -243,9 +295,12 @@ jobs:
       - name: Embed build metadata
         run: |
           version="$(uv run python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          # Use HEAD after checkout so a workflow_dispatch with inputs.ref
+          # embeds the published commit, not the dispatch SHA.
+          commit="$(git rev-parse HEAD)"
           export BUNNIFY_EMBED_VERSION="${version}"
-          export BUNNIFY_EMBED_COMMIT="${GITHUB_SHA}"
-          BUNNIFY_EMBED_COMMIT_TIMESTAMP="$(git show --no-patch --format=%cI "${GITHUB_SHA}")"
+          export BUNNIFY_EMBED_COMMIT="${commit}"
+          BUNNIFY_EMBED_COMMIT_TIMESTAMP="$(git show --no-patch --format=%cI "${commit}")"
           export BUNNIFY_EMBED_COMMIT_TIMESTAMP
           uv run python scripts/embed_build_metadata
 
