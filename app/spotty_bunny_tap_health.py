@@ -70,10 +70,12 @@ def next_reinstall_failure_count(
 
 def process_reinstall_failure(
     prior: SpottyBunnyHealth | None,
+    *,
+    grants_ok: bool = True,
 ) -> tuple[int, bool]:
     """Record a reinstall failure and return ``(count, should_exit)``."""
     failures = record_reinstall_failure(prior)
-    return failures, should_exit_after_reinstall_failures(failures)
+    return failures, should_exit_after_reinstall_failures(failures, grants_ok=grants_ok)
 
 
 def read_spotty_bunny_health(
@@ -103,8 +105,17 @@ def reset_reinstall_failures() -> None:
     _reinstall_failures_in_memory = 0
 
 
-def should_exit_after_reinstall_failures(failures: int) -> bool:
-    """Return whether KeepAlive should restart after repeated reinstall failures."""
+def should_exit_after_reinstall_failures(
+    failures: int, *, grants_ok: bool = True
+) -> bool:
+    """Return whether KeepAlive should restart after repeated reinstall failures.
+
+    When Accessibility / Input Monitoring are missing (``grants_ok`` False), a
+    restart cannot enable the tap — KeepAlive thrash only hides the real fix
+    (``bunnify doctor`` / re-authorize). See bunnify#686.
+    """
+    if not grants_ok:
+        return False
     return failures >= MAX_TAP_REINSTALL_FAILURES
 
 

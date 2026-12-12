@@ -21,6 +21,7 @@ from app.spotty_bunny_agent import (
     format_agent_plist,
 )
 from app.spotty_bunny_grant import (
+    GRANT_HEAL_BLOCKED_STATES,
     RUNTIME_GRANT_HEARTBEAT_S,
     RUNTIME_GRANT_MAX_AGE_S,
     InterpreterIdentity,
@@ -28,6 +29,8 @@ from app.spotty_bunny_grant import (
     describe_interpreter,
     diagnose_grant,
     diagnose_running_agent,
+    grant_blocks_tap_keepalive,
+    interpreter_for_running_overlay,
     process_executable,
     read_recorded_grant,
     read_runtime_grant,
@@ -107,6 +110,38 @@ class SpottyBunnyGrantTests(SimpleTestCase):
         self.assertIn(NEW.path, text)
         self.assertIn("Input Monitoring", text)
         self.assertIn("bunnify spotty-bunny upgrade", text)
+
+    def test_grant_blocks_tap_keepalive_for_doctor_states(self) -> None:
+        for state in sorted(GRANT_HEAL_BLOCKED_STATES):
+            with self.subTest(state=state):
+                self.assertTrue(grant_blocks_tap_keepalive(state))
+        self.assertFalse(grant_blocks_tap_keepalive("ok"))
+        self.assertFalse(grant_blocks_tap_keepalive("unknown"))
+
+    def test_interpreter_for_running_overlay_maps_framework_app_to_bin(self) -> None:
+        with TemporaryDirectory() as tmp:
+            version = Path(tmp) / "Versions" / "3.14"
+            bin_dir = version / "bin"
+            app_python = (
+                version / "Resources" / "Python.app" / "Contents" / "MacOS" / "Python"
+            )
+            bin_dir.mkdir(parents=True)
+            app_python.parent.mkdir(parents=True)
+            launcher = bin_dir / "python3.14"
+            launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+            launcher.chmod(0o755)
+            app_python.write_text("#!/bin/sh\n", encoding="utf-8")
+            app_python.chmod(0o755)
+            mapped = interpreter_for_running_overlay(executable=str(app_python))
+            self.assertEqual(mapped, launcher.resolve())
+
+    def test_interpreter_for_running_overlay_keeps_plain_bin_path(self) -> None:
+        with TemporaryDirectory() as tmp:
+            plain = Path(tmp) / "python3"
+            plain.write_text("#!/bin/sh\n", encoding="utf-8")
+            plain.chmod(0o755)
+            mapped = interpreter_for_running_overlay(executable=str(plain))
+            self.assertEqual(mapped, plain.resolve())
 
     def test_diagnose_stale_record_with_both_granted_is_healthy(self) -> None:
         result = diagnose_grant(

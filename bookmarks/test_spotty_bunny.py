@@ -5009,6 +5009,17 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.assertEqual(self._check(enabled=False).reinstall_failures, 3)
         self.assertEqual(self.exits, [3])
 
+    def test_missing_tcc_grants_do_not_exit_for_keepalive(self) -> None:
+        from app import spotty_bunny_app
+
+        with patch.object(
+            spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
+        ):
+            self.assertEqual(self._check(enabled=False).reinstall_failures, 1)
+            self.assertEqual(self._check(enabled=False).reinstall_failures, 2)
+            self.assertEqual(self._check(enabled=False).reinstall_failures, 3)
+        self.assertEqual(self.exits, [])
+
     def test_rebuilt_tap_reports_ok_but_keeps_the_count(self) -> None:
         health = self._check(enabled=False)
         self.assertEqual(health.tap, "ok")
@@ -5933,6 +5944,31 @@ class SpottyBunnyTapHealthTests(SimpleTestCase):
         self.assertTrue(
             should_exit_after_reinstall_failures(MAX_TAP_REINSTALL_FAILURES)
         )
+        self.assertFalse(
+            should_exit_after_reinstall_failures(
+                MAX_TAP_REINSTALL_FAILURES, grants_ok=False
+            )
+        )
+
+    def test_process_reinstall_failure_skips_exit_when_grants_missing(self) -> None:
+        from app.spotty_bunny_tap_health import (
+            MAX_TAP_REINSTALL_FAILURES,
+            SpottyBunnyHealth,
+            process_reinstall_failure,
+            reset_reinstall_failures,
+        )
+
+        reset_reinstall_failures()
+        prior = SpottyBunnyHealth(
+            last_chord_at=None,
+            last_event_at=None,
+            reinstall_failures=MAX_TAP_REINSTALL_FAILURES - 1,
+            tap="disabled",
+            updated_at=1.0,
+        )
+        failures, should_exit = process_reinstall_failure(prior, grants_ok=False)
+        self.assertEqual(failures, MAX_TAP_REINSTALL_FAILURES)
+        self.assertFalse(should_exit)
 
     def test_format_activity_timestamp_never(self) -> None:
         from app.spotty_bunny_tap_health import format_activity_timestamp
