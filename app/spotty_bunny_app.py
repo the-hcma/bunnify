@@ -12,6 +12,7 @@ import sys
 import time
 from collections.abc import Callable
 from functools import cache, partial
+from pathlib import Path
 
 import objc
 from ApplicationServices import AXIsProcessTrusted
@@ -2023,9 +2024,16 @@ def _diagnose_own_tcc_grant():
         current = describe_interpreter(interpreter_for_running_overlay())
     except OSError, ValueError:
         logger.exception("could not describe the running interpreter for TCC diagnosis")
+        # Resolve so the path matches describe_interpreter / the grant record
+        # (recorded paths are always resolved; a bare sys.executable can be a
+        # symlink and would falsely look like interpreter_moved).
         return diagnose_grant(
             accessibility=bool(AXIsProcessTrusted()),
-            current=InterpreterIdentity(path=sys.executable, sha256=None, version=None),
+            current=InterpreterIdentity(
+                path=str(Path(sys.executable).resolve()),
+                sha256=None,
+                version=None,
+            ),
             input_monitoring=bool(CGPreflightListenEventAccess()),
             recorded=read_recorded_grant(),
         )

@@ -5130,6 +5130,131 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
         ):
             self.assertFalse(spotty_bunny_app._note_grant_blocked_tap(failures=3))
 
+    def test_exit_after_tap_failure_returns_true_when_grants_block(self) -> None:
+        from app import spotty_bunny_app
+
+        with (
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
+            ) as note,
+            patch.object(spotty_bunny_app.os, "_exit") as exit_fn,
+        ):
+            self.assertTrue(spotty_bunny_app._exit_after_tap_failure(3))
+        note.assert_called_once_with(failures=3)
+        exit_fn.assert_not_called()
+
+    def test_exit_after_tap_failure_exits_when_grants_allow(self) -> None:
+        from app import spotty_bunny_app
+
+        with (
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=False
+            ),
+            patch.object(
+                spotty_bunny_app.os, "_exit", side_effect=SystemExit(1)
+            ) as exit_fn,
+            self.assertRaises(SystemExit),
+        ):
+            spotty_bunny_app._exit_after_tap_failure(3)
+        exit_fn.assert_called_once_with(1)
+
+    def test_diagnose_own_tcc_grant_uses_described_interpreter(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_grant import InterpreterIdentity
+
+        current = InterpreterIdentity(
+            path="/opt/py/bin/python", sha256="a" * 64, version="Python 3.14"
+        )
+        with (
+            patch.object(
+                spotty_bunny_app,
+                "interpreter_for_running_overlay",
+                return_value=Path("/opt/py/bin/python"),
+            ),
+            patch.object(
+                spotty_bunny_app, "describe_interpreter", return_value=current
+            ),
+            patch.object(spotty_bunny_app, "AXIsProcessTrusted", return_value=True),
+            patch.object(
+                spotty_bunny_app, "CGPreflightListenEventAccess", return_value=True
+            ),
+            patch.object(spotty_bunny_app, "read_recorded_grant", return_value=current),
+        ):
+            result = spotty_bunny_app._diagnose_own_tcc_grant()
+        self.assertTrue(result.healthy)
+        self.assertEqual(result.state, "ok")
+
+    def test_diagnose_own_tcc_grant_fallback_resolves_sys_executable(self) -> None:
+        """Unresolved sys.executable must not look like interpreter_moved."""
+        from app import spotty_bunny_app
+        from app.spotty_bunny_grant import InterpreterIdentity
+
+        with TemporaryDirectory() as tmp:
+            real = Path(tmp) / "Cellar" / "python" / "bin" / "python"
+            link_dir = Path(tmp) / "opt" / "bin"
+            real.parent.mkdir(parents=True)
+            link_dir.mkdir(parents=True)
+            real.write_bytes(b"python-binary")
+            link = link_dir / "python"
+            link.symlink_to(real)
+            recorded = InterpreterIdentity(
+                path=str(real.resolve()), sha256=None, version=None
+            )
+            with (
+                patch.object(
+                    spotty_bunny_app,
+                    "interpreter_for_running_overlay",
+                    side_effect=OSError("binary gone"),
+                ),
+                patch.object(
+                    spotty_bunny_app, "AXIsProcessTrusted", return_value=False
+                ),
+                patch.object(
+                    spotty_bunny_app,
+                    "CGPreflightListenEventAccess",
+                    return_value=False,
+                ),
+                patch.object(
+                    spotty_bunny_app, "read_recorded_grant", return_value=recorded
+                ),
+                patch.object(spotty_bunny_app.sys, "executable", str(link)),
+            ):
+                result = spotty_bunny_app._diagnose_own_tcc_grant()
+        # Same resolved path as the grant record → revoked, not moved.
+        self.assertEqual(result.state, "revoked")
+
+    def test_diagnose_own_tcc_grant_fallback_on_value_error(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_grant import InterpreterIdentity
+
+        with TemporaryDirectory() as tmp:
+            real = Path(tmp) / "python"
+            real.write_bytes(b"x")
+            recorded = InterpreterIdentity(
+                path=str(real.resolve()), sha256=None, version=None
+            )
+            with (
+                patch.object(
+                    spotty_bunny_app,
+                    "interpreter_for_running_overlay",
+                    side_effect=ValueError("unreadable"),
+                ),
+                patch.object(
+                    spotty_bunny_app, "AXIsProcessTrusted", return_value=False
+                ),
+                patch.object(
+                    spotty_bunny_app,
+                    "CGPreflightListenEventAccess",
+                    return_value=False,
+                ),
+                patch.object(
+                    spotty_bunny_app, "read_recorded_grant", return_value=recorded
+                ),
+                patch.object(spotty_bunny_app.sys, "executable", str(real)),
+            ):
+                result = spotty_bunny_app._diagnose_own_tcc_grant()
+        self.assertEqual(result.state, "revoked")
+
     def test_startup_event_tap_stays_up_under_launchd_when_grants_block(self) -> None:
         from app import spotty_bunny_app
         from app.spotty_bunny_cli import SpottyBunnyEventTapError
