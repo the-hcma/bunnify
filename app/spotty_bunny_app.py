@@ -2142,10 +2142,14 @@ def _note_grant_blocked_tap(*, failures: int, quiet: bool = False) -> bool:
     """Log and refuse KeepAlive exit when TCC grants explain a disabled tap.
 
     Returns True when the grant diagnosis blocks KeepAlive restart (caller must
-    not ``os._exit``). Logs the full doctor steps once per process; *quiet*
-    skips the follow-up “still disabled” line when the caller already warns.
+    not ``os._exit``). Only under launchd: a foreground overlay should still
+    exit at the heal threshold so the operator sees the failure. Logs the full
+    doctor steps once per process; *quiet* skips the follow-up “still disabled”
+    line when the caller already warns.
     """
     global _grant_keepalive_blocked_logged
+    if not _started_by_launchd():
+        return False
     diagnosis = _diagnose_own_tcc_grant()
     if diagnosis.healthy or not grant_blocks_tap_keepalive(diagnosis.state):
         return False

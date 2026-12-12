@@ -5117,6 +5117,7 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
         )
         spotty_bunny_app._grant_keepalive_blocked_logged = False
         with (
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=True),
             patch.object(
                 spotty_bunny_app, "_diagnose_own_tcc_grant", return_value=diagnosis
             ),
@@ -5146,10 +5147,73 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
 
         diagnosis = GrantDiagnosis(healthy=True, lines=("ok",), state="ok")
         spotty_bunny_app._grant_keepalive_blocked_logged = False
-        with patch.object(
-            spotty_bunny_app, "_diagnose_own_tcc_grant", return_value=diagnosis
+        with (
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=True),
+            patch.object(
+                spotty_bunny_app, "_diagnose_own_tcc_grant", return_value=diagnosis
+            ),
         ):
             self.assertFalse(spotty_bunny_app._note_grant_blocked_tap(failures=3))
+
+    def test_note_grant_blocked_tap_false_when_not_launchd(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_grant import GrantDiagnosis
+
+        diagnosis = GrantDiagnosis(
+            healthy=False,
+            lines=("re-authorize",),
+            state="interpreter_moved",
+        )
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+        with (
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=False),
+            patch.object(
+                spotty_bunny_app, "_diagnose_own_tcc_grant", return_value=diagnosis
+            ) as diagnose,
+        ):
+            self.assertFalse(spotty_bunny_app._note_grant_blocked_tap(failures=3))
+        diagnose.assert_not_called()
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+
+    def test_foreground_health_check_exits_when_grants_would_block(self) -> None:
+        """Foreground recovery still exits; grant stay-up is launchd-only."""
+        from app import spotty_bunny_app, spotty_bunny_tap_health
+        from app.spotty_bunny_grant import GrantDiagnosis
+
+        diagnosis = GrantDiagnosis(
+            healthy=False,
+            lines=("re-authorize",),
+            state="interpreter_moved",
+        )
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        health_dir = Path(tmp.name)
+        controller = MagicMock(tap=object())
+        exits: list[int] = []
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+        with (
+            patch.object(spotty_bunny_app, "CGEventTapEnable"),
+            patch.object(spotty_bunny_app, "_event_tap_enabled", return_value=False),
+            patch.object(
+                spotty_bunny_app, "_exit_after_tap_failure", side_effect=exits.append
+            ),
+            patch.object(spotty_bunny_app, "_install_event_tap", return_value=True),
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=False),
+            patch.object(
+                spotty_bunny_app, "_diagnose_own_tcc_grant", return_value=diagnosis
+            ),
+            patch.object(spotty_bunny_app, "_record_runtime_grant"),
+            patch.object(spotty_bunny_app, "_resolve_configured_chord"),
+            patch.object(spotty_bunny_app, "_teardown_event_tap"),
+            patch.object(spotty_bunny_app, "_reinstall_event_tap"),
+            patch.object(spotty_bunny_tap_health, "_health_cache", None),
+            patch.object(spotty_bunny_tap_health, "_reinstall_failures_in_memory", 0),
+            patch.object(spotty_bunny_tap_health, "data_dir", return_value=health_dir),
+        ):
+            for _ in range(3):
+                spotty_bunny_app._check_event_tap_health(controller)
+        self.assertEqual(exits, [3])
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
 
     def test_exit_after_tap_failure_returns_true_when_grants_block(self) -> None:
         from app import spotty_bunny_app
