@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.2](https://github.com/the-hcma/bunnify/compare/bunnify-v1.7.1...bunnify-v1.7.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* **deps:** batch updates including CVE fixes ([#685](https://github.com/the-hcma/bunnify/issues/685)) ([7dc022a](https://github.com/the-hcma/bunnify/commit/7dc022ace655b678230ceb887f719b3a068306b2))
+* **spotty-bunny:** stop KeepAlive thrash on interpreter_moved ([#686](https://github.com/the-hcma/bunnify/issues/686)) ([#687](https://github.com/the-hcma/bunnify/issues/687)) ([66f68f2](https://github.com/the-hcma/bunnify/commit/66f68f2082341cfa7f7b3be7c2256ef70e0921f6))
+
 ## [1.7.1](https://github.com/the-hcma/bunnify/compare/bunnify-v1.7.0...bunnify-v1.7.1) (2026-12-11)
 
 
