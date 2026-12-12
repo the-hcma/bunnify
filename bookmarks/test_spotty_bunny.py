@@ -5018,7 +5018,7 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
     def test_missing_tcc_grants_do_not_exit_for_keepalive(self) -> None:
         from app import spotty_bunny_app
 
-        reinstalls: list[object] = []
+        reinstall_kwargs: list[dict[str, object]] = []
         with (
             patch.object(
                 spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
@@ -5026,21 +5026,24 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
             patch.object(
                 spotty_bunny_app,
                 "_reinstall_event_tap",
-                side_effect=lambda *_a, **_k: reinstalls.append(True),
+                side_effect=lambda *_a, **kwargs: reinstall_kwargs.append(kwargs),
             ),
         ):
             self.assertEqual(self._check(enabled=False).reinstall_failures, 1)
             self.assertEqual(self._check(enabled=False).reinstall_failures, 2)
             self.assertEqual(self._check(enabled=False).reinstall_failures, 3)
         self.assertEqual(self.exits, [])
-        self.assertEqual(reinstalls, [])
+        # Still try rebuilds in case TCC took effect without a process restart.
+        self.assertEqual(len(reinstall_kwargs), 3)
+        self.assertTrue(
+            all(not kw.get("count_failure", True) for kw in reinstall_kwargs)
+        )
 
-    def test_missing_tap_skips_reinstall_when_grants_block(self) -> None:
+    def test_missing_tap_retries_reinstall_without_exit_budget(self) -> None:
         from app import spotty_bunny_app
-        from app.spotty_bunny_tap_health import read_spotty_bunny_health
 
         self.controller.tap = None
-        reinstalls: list[object] = []
+        reinstall_kwargs: list[dict[str, object]] = []
         with (
             patch.object(
                 spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
@@ -5048,14 +5051,11 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
             patch.object(
                 spotty_bunny_app,
                 "_reinstall_event_tap",
-                side_effect=lambda *_a, **_k: reinstalls.append(True),
+                side_effect=lambda *_a, **kwargs: reinstall_kwargs.append(kwargs),
             ),
         ):
             spotty_bunny_app._check_event_tap_health(self.controller)
-        health = read_spotty_bunny_health(health_dir=self.health_dir)
-        assert health is not None
-        self.assertEqual(health.tap, "missing")
-        self.assertEqual(reinstalls, [])
+        self.assertEqual(reinstall_kwargs, [{"count_failure": False}])
         self.assertEqual(self.exits, [])
 
     def test_rebuilt_tap_reports_ok_but_keeps_the_count(self) -> None:
@@ -5130,7 +5130,7 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
         ):
             self.assertFalse(spotty_bunny_app._note_grant_blocked_tap(failures=3))
 
-    def test_startup_event_tap_stays_up_when_grants_block_create(self) -> None:
+    def test_startup_event_tap_stays_up_under_launchd_when_grants_block(self) -> None:
         from app import spotty_bunny_app
         from app.spotty_bunny_cli import SpottyBunnyEventTapError
 
@@ -5141,11 +5141,34 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
                 "_install_event_tap",
                 side_effect=SpottyBunnyEventTapError("no tap"),
             ),
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=True),
             patch.object(
                 spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
             ),
         ):
             self.assertFalse(spotty_bunny_app._startup_event_tap(controller))
+        self.assertIsNone(controller.tap)
+
+    def test_startup_event_tap_reraises_in_foreground_even_when_grants_block(
+        self,
+    ) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_cli import SpottyBunnyEventTapError
+
+        controller = MagicMock(tap=object())
+        with (
+            patch.object(
+                spotty_bunny_app,
+                "_install_event_tap",
+                side_effect=SpottyBunnyEventTapError("no tap"),
+            ),
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=False),
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
+            ),
+            self.assertRaises(SpottyBunnyEventTapError),
+        ):
+            spotty_bunny_app._startup_event_tap(controller)
         self.assertIsNone(controller.tap)
 
     def test_startup_event_tap_reraises_when_grants_look_fine(self) -> None:
@@ -5159,6 +5182,7 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
                 "_install_event_tap",
                 side_effect=SpottyBunnyEventTapError("no tap"),
             ),
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=True),
             patch.object(
                 spotty_bunny_app, "_note_grant_blocked_tap", return_value=False
             ),
