@@ -241,7 +241,8 @@ jobs:
         with:
           fetch-depth: 0
           ref: >-
-            ${{ github.event_name == 'workflow_dispatch' && inputs.ref != ''
+            ${{ github.event_name == 'workflow_dispatch'
+              && inputs.publish_pypi == true && inputs.ref != ''
               && inputs.ref || github.sha }}
 
       - name: Guard forced publish ref
