@@ -5018,12 +5018,44 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
     def test_missing_tcc_grants_do_not_exit_for_keepalive(self) -> None:
         from app import spotty_bunny_app
 
-        with patch.object(
-            spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
+        reinstalls: list[object] = []
+        with (
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
+            ),
+            patch.object(
+                spotty_bunny_app,
+                "_reinstall_event_tap",
+                side_effect=lambda *_a, **_k: reinstalls.append(True),
+            ),
         ):
             self.assertEqual(self._check(enabled=False).reinstall_failures, 1)
             self.assertEqual(self._check(enabled=False).reinstall_failures, 2)
             self.assertEqual(self._check(enabled=False).reinstall_failures, 3)
+        self.assertEqual(self.exits, [])
+        self.assertEqual(reinstalls, [])
+
+    def test_missing_tap_skips_reinstall_when_grants_block(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_tap_health import read_spotty_bunny_health
+
+        self.controller.tap = None
+        reinstalls: list[object] = []
+        with (
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
+            ),
+            patch.object(
+                spotty_bunny_app,
+                "_reinstall_event_tap",
+                side_effect=lambda *_a, **_k: reinstalls.append(True),
+            ),
+        ):
+            spotty_bunny_app._check_event_tap_health(self.controller)
+        health = read_spotty_bunny_health(health_dir=self.health_dir)
+        assert health is not None
+        self.assertEqual(health.tap, "missing")
+        self.assertEqual(reinstalls, [])
         self.assertEqual(self.exits, [])
 
     def test_rebuilt_tap_reports_ok_but_keeps_the_count(self) -> None:
@@ -5047,6 +5079,56 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         health = read_spotty_bunny_health(health_dir=self.health_dir)
         assert health is not None
         return health
+
+
+@macos_only(pyobjc_available(), "needs macOS with PyObjC")
+class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
+    """``_note_grant_blocked_tap`` KeepAlive guard (bunnify#686)."""
+
+    def test_logs_doctor_steps_once_then_quiet_or_still_disabled(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_grant import GrantDiagnosis
+
+        diagnosis = GrantDiagnosis(
+            healthy=False,
+            lines=("re-authorize Python.app",),
+            state="interpreter_moved",
+        )
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+        with (
+            patch.object(
+                spotty_bunny_app, "_diagnose_own_tcc_grant", return_value=diagnosis
+            ),
+            patch.object(spotty_bunny_app.logger, "error") as error_log,
+        ):
+            self.assertTrue(spotty_bunny_app._note_grant_blocked_tap(failures=2))
+            first_count = error_log.call_count
+            self.assertGreaterEqual(first_count, 1)
+            self.assertTrue(
+                spotty_bunny_app._note_grant_blocked_tap(failures=3, quiet=True)
+            )
+            self.assertEqual(error_log.call_count, first_count)
+            self.assertTrue(
+                spotty_bunny_app._note_grant_blocked_tap(failures=4, quiet=False)
+            )
+            self.assertEqual(error_log.call_count, first_count + 1)
+        joined = " ".join(
+            " ".join(str(arg) for arg in call.args) for call in error_log.call_args_list
+        )
+        self.assertIn("interpreter_moved", joined)
+        self.assertIn("bunnify doctor", joined)
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+
+    def test_healthy_grants_do_not_block_keepalive(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_grant import GrantDiagnosis
+
+        diagnosis = GrantDiagnosis(healthy=True, lines=("ok",), state="ok")
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+        with patch.object(
+            spotty_bunny_app, "_diagnose_own_tcc_grant", return_value=diagnosis
+        ):
+            self.assertFalse(spotty_bunny_app._note_grant_blocked_tap(failures=3))
 
 
 class SpottyBunnyWin32ProcessTests(SimpleTestCase):
