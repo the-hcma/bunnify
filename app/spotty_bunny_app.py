@@ -1906,9 +1906,11 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
     try_write_spotty_bunny_health(tap=TAP_STATE_DISABLED, reinstall_failures=failures)
     if should_exit:
         # Re-check grants at the exit threshold: permissions may have changed
-        # since the first diagnosis on this pass.
-        if _exit_after_tap_failure(failures):
-            return
+        # since the first diagnosis on this pass. Returns True when grants
+        # block KeepAlive exit — fall through to rebuild (same as when grants
+        # were missing from the first check). Otherwise os._exit and never
+        # returns.
+        _exit_after_tap_failure(failures)
     grants_still_block = (not grants_ok) or _note_grant_blocked_tap(
         failures=failures, quiet=True
     )

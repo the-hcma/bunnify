@@ -5039,6 +5039,27 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
             all(not kw.get("count_failure", True) for kw in reinstall_kwargs)
         )
 
+    def test_grant_block_on_exit_recheck_still_rebuilds(self) -> None:
+        """Threshold recheck that blocks KeepAlive must not skip the rebuild."""
+        from app import spotty_bunny_app
+
+        reinstall_kwargs: list[dict[str, object]] = []
+        self.assertEqual(self._check(enabled=False).reinstall_failures, 1)
+        self.assertEqual(self._check(enabled=False).reinstall_failures, 2)
+        with (
+            patch.object(
+                spotty_bunny_app, "_exit_after_tap_failure", return_value=True
+            ),
+            patch.object(
+                spotty_bunny_app,
+                "_reinstall_event_tap",
+                side_effect=lambda *_a, **kwargs: reinstall_kwargs.append(kwargs),
+            ),
+        ):
+            self.assertEqual(self._check(enabled=False).reinstall_failures, 3)
+        self.assertEqual(reinstall_kwargs, [{"count_failure": False}])
+        self.assertEqual(self.exits, [])
+
     def test_missing_tap_retries_reinstall_without_exit_budget(self) -> None:
         from app import spotty_bunny_app
 
