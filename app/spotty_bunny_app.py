@@ -2139,41 +2139,49 @@ def _install_event_tap(controller: SpottyBunnyController) -> bool:
 
 
 def _note_grant_blocked_tap(*, failures: int, quiet: bool = False) -> bool:
-    """Log and refuse KeepAlive exit when TCC grants explain a disabled tap.
+    """Log grant diagnosis; refuse KeepAlive exit under launchd only.
 
-    Returns True when the grant diagnosis blocks KeepAlive restart (caller must
-    not ``os._exit``). Only under launchd: a foreground overlay should still
-    exit at the heal threshold so the operator sees the failure. Logs the full
-    doctor steps once per process; *quiet* skips the follow-up “still disabled”
+    Returns True when launchd should stay up instead of ``os._exit``. Foreground
+    runs still get the doctor steps once per process, but return False so the
+    heal-threshold exit remains. *quiet* skips the follow-up “still disabled”
     line when the caller already warns.
     """
     global _grant_keepalive_blocked_logged
-    if not _started_by_launchd():
-        return False
     diagnosis = _diagnose_own_tcc_grant()
     if diagnosis.healthy or not grant_blocks_tap_keepalive(diagnosis.state):
         return False
+    launchd = _started_by_launchd()
     if not _grant_keepalive_blocked_logged:
         detail = " ".join(diagnosis.lines)
-        logger.error(
-            "event tap disabled (%s); staying up instead of KeepAlive-restart "
-            "thrash — run `bunnify doctor` and re-authorize. %s",
-            diagnosis.state,
-            detail,
-        )
-        if failures:
+        if launchd:
             logger.error(
-                "event tap heal failures so far: %s (not exiting while grants "
-                "are missing)",
-                failures,
+                "event tap disabled (%s); staying up instead of KeepAlive-restart "
+                "thrash — run `bunnify doctor` and re-authorize. %s",
+                diagnosis.state,
+                detail,
+            )
+            if failures:
+                logger.error(
+                    "event tap heal failures so far: %s (not exiting while grants "
+                    "are missing)",
+                    failures,
+                )
+        else:
+            logger.error(
+                "event tap disabled (%s); run `bunnify doctor` and re-authorize. %s",
+                diagnosis.state,
+                detail,
             )
         _grant_keepalive_blocked_logged = True
     elif not quiet:
-        logger.error(
-            "event tap still disabled (%s); not exiting for KeepAlive restart",
-            diagnosis.state,
-        )
-    return True
+        if launchd:
+            logger.error(
+                "event tap still disabled (%s); not exiting for KeepAlive restart",
+                diagnosis.state,
+            )
+        else:
+            logger.error("event tap still disabled (%s)", diagnosis.state)
+    return launchd
 
 
 def _record_runtime_grant(*, time_fn: Callable[[], float] = time.time) -> None:

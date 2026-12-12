@@ -5161,7 +5161,7 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
 
         diagnosis = GrantDiagnosis(
             healthy=False,
-            lines=("re-authorize",),
+            lines=("re-authorize Python.app",),
             state="interpreter_moved",
         )
         spotty_bunny_app._grant_keepalive_blocked_logged = False
@@ -5170,9 +5170,16 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
             patch.object(
                 spotty_bunny_app, "_diagnose_own_tcc_grant", return_value=diagnosis
             ) as diagnose,
+            patch.object(spotty_bunny_app.logger, "error") as error_log,
         ):
             self.assertFalse(spotty_bunny_app._note_grant_blocked_tap(failures=3))
-        diagnose.assert_not_called()
+        diagnose.assert_called_once()
+        joined = " ".join(
+            " ".join(str(arg) for arg in call.args) for call in error_log.call_args_list
+        )
+        self.assertIn("interpreter_moved", joined)
+        self.assertIn("bunnify doctor", joined)
+        self.assertNotIn("KeepAlive", joined)
         spotty_bunny_app._grant_keepalive_blocked_logged = False
 
     def test_foreground_health_check_exits_when_grants_would_block(self) -> None:
