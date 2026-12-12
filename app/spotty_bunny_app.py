@@ -1495,7 +1495,18 @@ def run_spotty_bunny_app() -> int:
     # tries to heal it and counts the failure if that does not work. When the
     # cause is missing TCC grants (Homebrew Python moved, etc.), log that now
     # so KeepAlive thrash is not the first signal (bunnify#686).
-    tap_ok = _install_event_tap(controller)
+    try:
+        tap_ok = _install_event_tap(controller)
+    except SpottyBunnyEventTapError:
+        # Create-None used to exit the process (cli catch → KeepAlive thrash).
+        # Stay in the accessory app so doctor/status can still see a live agent
+        # while the operator re-authorizes (bunnify#686; same intent as a
+        # tap that installs but stays disabled).
+        logger.exception(
+            "event tap was not created; staying up so KeepAlive does not thrash"
+        )
+        tap_ok = False
+        controller.tap = None
     tap_state = TAP_STATE_OK if tap_ok else TAP_STATE_DISABLED
     try_write_spotty_bunny_health(tap=tap_state, reinstall_failures=0)
     reset_reinstall_failures()
@@ -1866,6 +1877,13 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
         tap_enabled=_event_tap_enabled(tap) if tap is not None else False,
     )
     if action == "reinstall":
+        if _note_grant_blocked_tap(failures=0, quiet=True):
+            logger.warning(
+                "event tap health check: tap missing; TCC grants still missing "
+                "(not reinstalling until `bunnify doctor` / re-authorize)"
+            )
+            try_write_spotty_bunny_health(tap=TAP_STATE_MISSING)
+            return
         logger.warning("event tap health check: tap missing; reinstalling")
         _reinstall_event_tap(controller)
         return

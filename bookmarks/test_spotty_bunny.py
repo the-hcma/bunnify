@@ -4971,6 +4971,12 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
                 side_effect=self.exits.append,
             ),
             patch.object(spotty_bunny_app, "_install_event_tap", return_value=True),
+            # Default: grants look fine so KeepAlive-exit tests stay
+            # environment-independent (bunnify#686). Override per test when
+            # exercising the grant-blocked path.
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=False
+            ),
             patch.object(spotty_bunny_app, "_record_runtime_grant"),
             patch.object(spotty_bunny_app, "_resolve_configured_chord"),
             patch.object(spotty_bunny_app, "_teardown_event_tap"),
