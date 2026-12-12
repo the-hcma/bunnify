@@ -5130,6 +5130,43 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
         ):
             self.assertFalse(spotty_bunny_app._note_grant_blocked_tap(failures=3))
 
+    def test_startup_event_tap_stays_up_when_grants_block_create(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_cli import SpottyBunnyEventTapError
+
+        controller = MagicMock(tap=object())
+        with (
+            patch.object(
+                spotty_bunny_app,
+                "_install_event_tap",
+                side_effect=SpottyBunnyEventTapError("no tap"),
+            ),
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
+            ),
+        ):
+            self.assertFalse(spotty_bunny_app._startup_event_tap(controller))
+        self.assertIsNone(controller.tap)
+
+    def test_startup_event_tap_reraises_when_grants_look_fine(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_cli import SpottyBunnyEventTapError
+
+        controller = MagicMock(tap=object())
+        with (
+            patch.object(
+                spotty_bunny_app,
+                "_install_event_tap",
+                side_effect=SpottyBunnyEventTapError("no tap"),
+            ),
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=False
+            ),
+            self.assertRaises(SpottyBunnyEventTapError),
+        ):
+            spotty_bunny_app._startup_event_tap(controller)
+        self.assertIsNone(controller.tap)
+
 
 class SpottyBunnyWin32ProcessTests(SimpleTestCase):
     """_win32_process_alive/_win32_terminate_pid/_process_exists (issue #431/#426).

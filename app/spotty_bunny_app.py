@@ -1496,17 +1496,7 @@ def run_spotty_bunny_app() -> int:
     # tries to heal it and counts the failure if that does not work. When the
     # cause is missing TCC grants (Homebrew Python moved, etc.), log that now
     # so KeepAlive thrash is not the first signal (bunnify#686).
-    try:
-        tap_ok = _install_event_tap(controller)
-    except SpottyBunnyEventTapError:
-        # Create-None used to exit (cli → KeepAlive thrash). Stay up only when
-        # TCC grants explain it; otherwise re-raise so a foreground terminal
-        # still gets EVENT_TAP_FAILED_MESSAGE (bunnify#686).
-        logger.exception("event tap was not created")
-        controller.tap = None
-        if not _note_grant_blocked_tap(failures=0):
-            raise
-        tap_ok = False
+    tap_ok = _startup_event_tap(controller)
     tap_state = TAP_STATE_OK if tap_ok else TAP_STATE_DISABLED
     try_write_spotty_bunny_health(tap=tap_state, reinstall_failures=0)
     reset_reinstall_failures()
@@ -2238,6 +2228,23 @@ def _schedule_default_browser_checks(controller: SpottyBunnyController) -> None:
             None,
             repeats,
         )
+
+
+def _startup_event_tap(controller: SpottyBunnyController) -> bool:
+    """Install the chord tap at launch; stay up only when TCC grants block.
+
+    Create-None used to exit (cli → KeepAlive thrash). Stay up when grants
+    explain the failure; otherwise re-raise so a foreground terminal still
+    gets ``EVENT_TAP_FAILED_MESSAGE`` (bunnify#686).
+    """
+    try:
+        return _install_event_tap(controller)
+    except SpottyBunnyEventTapError:
+        logger.exception("event tap was not created")
+        controller.tap = None
+        if not _note_grant_blocked_tap(failures=0):
+            raise
+        return False
 
 
 def _teardown_event_tap(controller: SpottyBunnyController) -> None:
