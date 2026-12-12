@@ -2020,10 +2020,22 @@ def _create_event_tap_callback(
     return callback
 
 
+@cache
+def _described_running_interpreter() -> InterpreterIdentity:
+    """Hash/version the running interpreter once per process.
+
+    Health-check timers call grant diagnosis repeatedly; describe_interpreter
+    hashes binaries and may run ``python --version`` (15s timeout), which must
+    not run on every AppKit tick. The binary cannot change while this process
+    lives; Accessibility / Input Monitoring preflights stay uncached.
+    """
+    return describe_interpreter(interpreter_for_running_overlay())
+
+
 def _diagnose_own_tcc_grant():
     """Compare this process's grants with the recorded interpreter identity."""
     try:
-        current = describe_interpreter(interpreter_for_running_overlay())
+        current = _described_running_interpreter()
     except OSError, ValueError:
         logger.exception("could not describe the running interpreter for TCC diagnosis")
         # Resolve so the path matches describe_interpreter / the grant record

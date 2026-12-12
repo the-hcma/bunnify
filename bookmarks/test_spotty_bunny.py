@@ -5186,6 +5186,7 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
         current = InterpreterIdentity(
             path="/opt/py/bin/python", sha256="a" * 64, version="Python 3.14"
         )
+        spotty_bunny_app._described_running_interpreter.cache_clear()
         with (
             patch.object(
                 spotty_bunny_app,
@@ -5194,7 +5195,7 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
             ),
             patch.object(
                 spotty_bunny_app, "describe_interpreter", return_value=current
-            ),
+            ) as describe,
             patch.object(spotty_bunny_app, "AXIsProcessTrusted", return_value=True),
             patch.object(
                 spotty_bunny_app, "CGPreflightListenEventAccess", return_value=True
@@ -5202,14 +5203,20 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
             patch.object(spotty_bunny_app, "read_recorded_grant", return_value=current),
         ):
             result = spotty_bunny_app._diagnose_own_tcc_grant()
+            # Second call must reuse the cached identity (no re-hash / --version).
+            again = spotty_bunny_app._diagnose_own_tcc_grant()
         self.assertTrue(result.healthy)
         self.assertEqual(result.state, "ok")
+        self.assertEqual(again.state, "ok")
+        describe.assert_called_once()
+        spotty_bunny_app._described_running_interpreter.cache_clear()
 
     def test_diagnose_own_tcc_grant_fallback_resolves_sys_executable(self) -> None:
         """Unresolved sys.executable must not look like interpreter_moved."""
         from app import spotty_bunny_app
         from app.spotty_bunny_grant import InterpreterIdentity
 
+        spotty_bunny_app._described_running_interpreter.cache_clear()
         with TemporaryDirectory() as tmp:
             real = Path(tmp) / "Cellar" / "python" / "bin" / "python"
             link_dir = Path(tmp) / "opt" / "bin"
@@ -5248,6 +5255,7 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
         from app import spotty_bunny_app
         from app.spotty_bunny_grant import InterpreterIdentity
 
+        spotty_bunny_app._described_running_interpreter.cache_clear()
         with TemporaryDirectory() as tmp:
             real = Path(tmp) / "python"
             real.write_bytes(b"x")
