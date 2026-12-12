@@ -4971,6 +4971,12 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
                 side_effect=self.exits.append,
             ),
             patch.object(spotty_bunny_app, "_install_event_tap", return_value=True),
+            # Default: grants look fine so KeepAlive-exit tests stay
+            # environment-independent (bunnify#686). Override per test when
+            # exercising the grant-blocked path.
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=False
+            ),
             patch.object(spotty_bunny_app, "_record_runtime_grant"),
             patch.object(spotty_bunny_app, "_resolve_configured_chord"),
             patch.object(spotty_bunny_app, "_teardown_event_tap"),
@@ -5009,6 +5015,70 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.assertEqual(self._check(enabled=False).reinstall_failures, 3)
         self.assertEqual(self.exits, [3])
 
+    def test_missing_tcc_grants_do_not_exit_for_keepalive(self) -> None:
+        from app import spotty_bunny_app
+
+        reinstall_kwargs: list[dict[str, object]] = []
+        with (
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
+            ),
+            patch.object(
+                spotty_bunny_app,
+                "_reinstall_event_tap",
+                side_effect=lambda *_a, **kwargs: reinstall_kwargs.append(kwargs),
+            ),
+        ):
+            self.assertEqual(self._check(enabled=False).reinstall_failures, 1)
+            self.assertEqual(self._check(enabled=False).reinstall_failures, 2)
+            self.assertEqual(self._check(enabled=False).reinstall_failures, 3)
+        self.assertEqual(self.exits, [])
+        # Still try rebuilds in case TCC took effect without a process restart.
+        self.assertEqual(len(reinstall_kwargs), 3)
+        self.assertTrue(
+            all(not kw.get("count_failure", True) for kw in reinstall_kwargs)
+        )
+
+    def test_grant_block_on_exit_recheck_still_rebuilds(self) -> None:
+        """Threshold recheck that blocks KeepAlive must not skip the rebuild."""
+        from app import spotty_bunny_app
+
+        reinstall_kwargs: list[dict[str, object]] = []
+        self.assertEqual(self._check(enabled=False).reinstall_failures, 1)
+        self.assertEqual(self._check(enabled=False).reinstall_failures, 2)
+        with (
+            patch.object(
+                spotty_bunny_app, "_exit_after_tap_failure", return_value=True
+            ),
+            patch.object(
+                spotty_bunny_app,
+                "_reinstall_event_tap",
+                side_effect=lambda *_a, **kwargs: reinstall_kwargs.append(kwargs),
+            ),
+        ):
+            self.assertEqual(self._check(enabled=False).reinstall_failures, 3)
+        self.assertEqual(reinstall_kwargs, [{"count_failure": False}])
+        self.assertEqual(self.exits, [])
+
+    def test_missing_tap_retries_reinstall_without_exit_budget(self) -> None:
+        from app import spotty_bunny_app
+
+        self.controller.tap = None
+        reinstall_kwargs: list[dict[str, object]] = []
+        with (
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
+            ),
+            patch.object(
+                spotty_bunny_app,
+                "_reinstall_event_tap",
+                side_effect=lambda *_a, **kwargs: reinstall_kwargs.append(kwargs),
+            ),
+        ):
+            spotty_bunny_app._check_event_tap_health(self.controller)
+        self.assertEqual(reinstall_kwargs, [{"count_failure": False}])
+        self.assertEqual(self.exits, [])
+
     def test_rebuilt_tap_reports_ok_but_keeps_the_count(self) -> None:
         health = self._check(enabled=False)
         self.assertEqual(health.tap, "ok")
@@ -5030,6 +5100,321 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         health = read_spotty_bunny_health(health_dir=self.health_dir)
         assert health is not None
         return health
+
+
+@macos_only(pyobjc_available(), "needs macOS with PyObjC")
+class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
+    """``_note_grant_blocked_tap`` KeepAlive guard (bunnify#686)."""
+
+    def test_logs_doctor_steps_once_then_quiet_or_still_disabled(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_grant import GrantDiagnosis
+
+        diagnosis = GrantDiagnosis(
+            healthy=False,
+            lines=("re-authorize Python.app",),
+            state="interpreter_moved",
+        )
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+        with (
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=True),
+            patch.object(
+                spotty_bunny_app, "_diagnose_own_tcc_grant", return_value=diagnosis
+            ),
+            patch.object(spotty_bunny_app.logger, "error") as error_log,
+        ):
+            self.assertTrue(spotty_bunny_app._note_grant_blocked_tap(failures=2))
+            first_count = error_log.call_count
+            self.assertGreaterEqual(first_count, 1)
+            self.assertTrue(
+                spotty_bunny_app._note_grant_blocked_tap(failures=3, quiet=True)
+            )
+            self.assertEqual(error_log.call_count, first_count)
+            self.assertTrue(
+                spotty_bunny_app._note_grant_blocked_tap(failures=4, quiet=False)
+            )
+            self.assertEqual(error_log.call_count, first_count + 1)
+        joined = " ".join(
+            " ".join(str(arg) for arg in call.args) for call in error_log.call_args_list
+        )
+        self.assertIn("interpreter_moved", joined)
+        self.assertIn("bunnify doctor", joined)
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+
+    def test_healthy_grants_do_not_block_keepalive(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_grant import GrantDiagnosis
+
+        diagnosis = GrantDiagnosis(healthy=True, lines=("ok",), state="ok")
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+        with (
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=True),
+            patch.object(
+                spotty_bunny_app, "_diagnose_own_tcc_grant", return_value=diagnosis
+            ),
+        ):
+            self.assertFalse(spotty_bunny_app._note_grant_blocked_tap(failures=3))
+
+    def test_note_grant_blocked_tap_false_when_not_launchd(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_grant import GrantDiagnosis
+
+        diagnosis = GrantDiagnosis(
+            healthy=False,
+            lines=("re-authorize Python.app",),
+            state="interpreter_moved",
+        )
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+        with (
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=False),
+            patch.object(
+                spotty_bunny_app, "_diagnose_own_tcc_grant", return_value=diagnosis
+            ) as diagnose,
+            patch.object(spotty_bunny_app.logger, "error") as error_log,
+        ):
+            self.assertFalse(spotty_bunny_app._note_grant_blocked_tap(failures=3))
+        diagnose.assert_called_once()
+        joined = " ".join(
+            " ".join(str(arg) for arg in call.args) for call in error_log.call_args_list
+        )
+        self.assertIn("interpreter_moved", joined)
+        self.assertIn("bunnify doctor", joined)
+        self.assertNotIn("KeepAlive", joined)
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+
+    def test_foreground_health_check_exits_when_grants_would_block(self) -> None:
+        """Foreground recovery still exits; grant stay-up is launchd-only."""
+        from app import spotty_bunny_app, spotty_bunny_tap_health
+        from app.spotty_bunny_grant import GrantDiagnosis
+
+        diagnosis = GrantDiagnosis(
+            healthy=False,
+            lines=("re-authorize",),
+            state="interpreter_moved",
+        )
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        health_dir = Path(tmp.name)
+        controller = MagicMock(tap=object())
+        exits: list[int] = []
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+        with (
+            patch.object(spotty_bunny_app, "CGEventTapEnable"),
+            patch.object(spotty_bunny_app, "_event_tap_enabled", return_value=False),
+            patch.object(
+                spotty_bunny_app, "_exit_after_tap_failure", side_effect=exits.append
+            ),
+            patch.object(spotty_bunny_app, "_install_event_tap", return_value=True),
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=False),
+            patch.object(
+                spotty_bunny_app, "_diagnose_own_tcc_grant", return_value=diagnosis
+            ),
+            patch.object(spotty_bunny_app, "_record_runtime_grant"),
+            patch.object(spotty_bunny_app, "_resolve_configured_chord"),
+            patch.object(spotty_bunny_app, "_teardown_event_tap"),
+            patch.object(spotty_bunny_app, "_reinstall_event_tap"),
+            patch.object(spotty_bunny_tap_health, "_health_cache", None),
+            patch.object(spotty_bunny_tap_health, "_reinstall_failures_in_memory", 0),
+            patch.object(spotty_bunny_tap_health, "data_dir", return_value=health_dir),
+        ):
+            for _ in range(3):
+                spotty_bunny_app._check_event_tap_health(controller)
+        self.assertEqual(exits, [3])
+        spotty_bunny_app._grant_keepalive_blocked_logged = False
+
+    def test_exit_after_tap_failure_returns_true_when_grants_block(self) -> None:
+        from app import spotty_bunny_app
+
+        with (
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
+            ) as note,
+            patch.object(spotty_bunny_app.os, "_exit") as exit_fn,
+        ):
+            self.assertTrue(spotty_bunny_app._exit_after_tap_failure(3))
+        note.assert_called_once_with(failures=3)
+        exit_fn.assert_not_called()
+
+    def test_exit_after_tap_failure_exits_when_grants_allow(self) -> None:
+        from app import spotty_bunny_app
+
+        with (
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=False
+            ),
+            patch.object(
+                spotty_bunny_app.os, "_exit", side_effect=SystemExit(1)
+            ) as exit_fn,
+            self.assertRaises(SystemExit),
+        ):
+            spotty_bunny_app._exit_after_tap_failure(3)
+        exit_fn.assert_called_once_with(1)
+
+    def test_diagnose_own_tcc_grant_uses_described_interpreter(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_grant import InterpreterIdentity
+
+        current = InterpreterIdentity(
+            path="/opt/py/bin/python", sha256="a" * 64, version="Python 3.14"
+        )
+        spotty_bunny_app._described_running_interpreter.cache_clear()
+        with (
+            patch.object(
+                spotty_bunny_app,
+                "interpreter_for_running_overlay",
+                return_value=Path("/opt/py/bin/python"),
+            ),
+            patch.object(
+                spotty_bunny_app, "describe_interpreter", return_value=current
+            ) as describe,
+            patch.object(spotty_bunny_app, "AXIsProcessTrusted", return_value=True),
+            patch.object(
+                spotty_bunny_app, "CGPreflightListenEventAccess", return_value=True
+            ),
+            patch.object(spotty_bunny_app, "read_recorded_grant", return_value=current),
+        ):
+            result = spotty_bunny_app._diagnose_own_tcc_grant()
+            # Second call must reuse the cached identity (no re-hash / --version).
+            again = spotty_bunny_app._diagnose_own_tcc_grant()
+        self.assertTrue(result.healthy)
+        self.assertEqual(result.state, "ok")
+        self.assertEqual(again.state, "ok")
+        describe.assert_called_once()
+        spotty_bunny_app._described_running_interpreter.cache_clear()
+
+    def test_diagnose_own_tcc_grant_fallback_resolves_sys_executable(self) -> None:
+        """Unresolved sys.executable must not look like interpreter_moved."""
+        from app import spotty_bunny_app
+        from app.spotty_bunny_grant import InterpreterIdentity
+
+        spotty_bunny_app._described_running_interpreter.cache_clear()
+        with TemporaryDirectory() as tmp:
+            real = Path(tmp) / "Cellar" / "python" / "bin" / "python"
+            link_dir = Path(tmp) / "opt" / "bin"
+            real.parent.mkdir(parents=True)
+            link_dir.mkdir(parents=True)
+            real.write_bytes(b"python-binary")
+            link = link_dir / "python"
+            link.symlink_to(real)
+            recorded = InterpreterIdentity(
+                path=str(real.resolve()), sha256=None, version=None
+            )
+            with (
+                patch.object(
+                    spotty_bunny_app,
+                    "interpreter_for_running_overlay",
+                    side_effect=OSError("binary gone"),
+                ),
+                patch.object(
+                    spotty_bunny_app, "AXIsProcessTrusted", return_value=False
+                ),
+                patch.object(
+                    spotty_bunny_app,
+                    "CGPreflightListenEventAccess",
+                    return_value=False,
+                ),
+                patch.object(
+                    spotty_bunny_app, "read_recorded_grant", return_value=recorded
+                ),
+                patch.object(spotty_bunny_app.sys, "executable", str(link)),
+            ):
+                result = spotty_bunny_app._diagnose_own_tcc_grant()
+        # Same resolved path as the grant record → revoked, not moved.
+        self.assertEqual(result.state, "revoked")
+
+    def test_diagnose_own_tcc_grant_fallback_on_value_error(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_grant import InterpreterIdentity
+
+        spotty_bunny_app._described_running_interpreter.cache_clear()
+        with TemporaryDirectory() as tmp:
+            real = Path(tmp) / "python"
+            real.write_bytes(b"x")
+            recorded = InterpreterIdentity(
+                path=str(real.resolve()), sha256=None, version=None
+            )
+            with (
+                patch.object(
+                    spotty_bunny_app,
+                    "interpreter_for_running_overlay",
+                    side_effect=ValueError("unreadable"),
+                ),
+                patch.object(
+                    spotty_bunny_app, "AXIsProcessTrusted", return_value=False
+                ),
+                patch.object(
+                    spotty_bunny_app,
+                    "CGPreflightListenEventAccess",
+                    return_value=False,
+                ),
+                patch.object(
+                    spotty_bunny_app, "read_recorded_grant", return_value=recorded
+                ),
+                patch.object(spotty_bunny_app.sys, "executable", str(real)),
+            ):
+                result = spotty_bunny_app._diagnose_own_tcc_grant()
+        self.assertEqual(result.state, "revoked")
+
+    def test_startup_event_tap_stays_up_under_launchd_when_grants_block(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_cli import SpottyBunnyEventTapError
+
+        controller = MagicMock(tap=object())
+        with (
+            patch.object(
+                spotty_bunny_app,
+                "_install_event_tap",
+                side_effect=SpottyBunnyEventTapError("no tap"),
+            ),
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=True),
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
+            ),
+        ):
+            self.assertFalse(spotty_bunny_app._startup_event_tap(controller))
+        self.assertIsNone(controller.tap)
+
+    def test_startup_event_tap_reraises_in_foreground_even_when_grants_block(
+        self,
+    ) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_cli import SpottyBunnyEventTapError
+
+        controller = MagicMock(tap=object())
+        with (
+            patch.object(
+                spotty_bunny_app,
+                "_install_event_tap",
+                side_effect=SpottyBunnyEventTapError("no tap"),
+            ),
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=False),
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=True
+            ),
+            self.assertRaises(SpottyBunnyEventTapError),
+        ):
+            spotty_bunny_app._startup_event_tap(controller)
+        self.assertIsNone(controller.tap)
+
+    def test_startup_event_tap_reraises_when_grants_look_fine(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_cli import SpottyBunnyEventTapError
+
+        controller = MagicMock(tap=object())
+        with (
+            patch.object(
+                spotty_bunny_app,
+                "_install_event_tap",
+                side_effect=SpottyBunnyEventTapError("no tap"),
+            ),
+            patch.object(spotty_bunny_app, "_started_by_launchd", return_value=True),
+            patch.object(
+                spotty_bunny_app, "_note_grant_blocked_tap", return_value=False
+            ),
+            self.assertRaises(SpottyBunnyEventTapError),
+        ):
+            spotty_bunny_app._startup_event_tap(controller)
+        self.assertIsNone(controller.tap)
 
 
 class SpottyBunnyWin32ProcessTests(SimpleTestCase):
@@ -5933,6 +6318,31 @@ class SpottyBunnyTapHealthTests(SimpleTestCase):
         self.assertTrue(
             should_exit_after_reinstall_failures(MAX_TAP_REINSTALL_FAILURES)
         )
+        self.assertFalse(
+            should_exit_after_reinstall_failures(
+                MAX_TAP_REINSTALL_FAILURES, grants_ok=False
+            )
+        )
+
+    def test_process_reinstall_failure_skips_exit_when_grants_missing(self) -> None:
+        from app.spotty_bunny_tap_health import (
+            MAX_TAP_REINSTALL_FAILURES,
+            SpottyBunnyHealth,
+            process_reinstall_failure,
+            reset_reinstall_failures,
+        )
+
+        reset_reinstall_failures()
+        prior = SpottyBunnyHealth(
+            last_chord_at=None,
+            last_event_at=None,
+            reinstall_failures=MAX_TAP_REINSTALL_FAILURES - 1,
+            tap="disabled",
+            updated_at=1.0,
+        )
+        failures, should_exit = process_reinstall_failure(prior, grants_ok=False)
+        self.assertEqual(failures, MAX_TAP_REINSTALL_FAILURES)
+        self.assertFalse(should_exit)
 
     def test_format_activity_timestamp_never(self) -> None:
         from app.spotty_bunny_tap_health import format_activity_timestamp

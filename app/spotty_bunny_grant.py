@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -25,6 +26,15 @@ from app.config import data_dir
 
 ACCESSIBILITY_PANE = "Accessibility (“Device Control and Data Access” on macOS 27+)"
 GRANT_FILE_NAME = ".spotty-bunny-tcc-grant"
+# States where KeepAlive-restart cannot fix a disabled event tap (issue #686).
+GRANT_HEAL_BLOCKED_STATES = frozenset(
+    {
+        "interpreter_modified",
+        "interpreter_moved",
+        "revoked",
+        "unrecorded",
+    }
+)
 INTERPRETER_VERSION_TIMEOUT_S = 15
 PROCESS_EXECUTABLE_TIMEOUT_S = 5
 RUNTIME_GRANT_FILE_NAME = ".spotty-bunny-runtime-grant"
@@ -210,6 +220,22 @@ def diagnose_running_agent(
     )
 
 
+def grant_blocks_tap_keepalive(state: str) -> bool:
+    """True when a disabled tap needs TCC / doctor, not a KeepAlive restart."""
+    return state in GRANT_HEAL_BLOCKED_STATES
+
+
+def interpreter_for_running_overlay(*, executable: str | None = None) -> Path:
+    """Return the ``bin/python3.x`` path doctor and the grant record use.
+
+    The overlay often runs as framework ``Python.app``; map that back so
+    ``diagnose_grant`` compares the same path shape as ``install`` / ``upgrade``.
+    """
+    raw = Path(executable if executable is not None else sys.executable).resolve()
+    mapped = _bin_launcher_for_framework_app(raw)
+    return mapped if mapped is not None else raw
+
+
 def launched_executable(identity: InterpreterIdentity) -> str:
     """The binary macOS actually runs (and attributes grants to) for *identity*."""
     return identity.app_path or identity.path
@@ -326,6 +352,33 @@ def write_runtime_grant(grant: RuntimeGrant, *, grant_dir: Path | None = None) -
         logger.warning("could not record the runtime TCC grant: %s", exc)
         return False
     return True
+
+
+def _bin_launcher_for_framework_app(app_binary: Path) -> Path | None:
+    """Map ``Python.app/.../MacOS/Python`` back to the framework ``bin/python3.x``.
+
+    Spotty Bunny often runs as the framework app bundle (what macOS attributes
+    TCC grants to). Doctor and the recorded grant key on the ``bin/python3.x``
+    launcher path, so overlay self-diagnosis must use that same path.
+    """
+    if app_binary.name != "Python" or "Python.app" not in app_binary.parts:
+        return None
+    # .../Versions/X.Y/Resources/Python.app/Contents/MacOS/Python → Versions/X.Y
+    try:
+        version_dir = app_binary.parents[4]
+    except IndexError:
+        return None
+    bin_dir = version_dir / "bin"
+    if not bin_dir.is_dir():
+        return None
+    version_name = version_dir.name
+    preferred = bin_dir / f"python{version_name}"
+    if preferred.is_file():
+        return preferred.resolve()
+    for candidate in sorted(bin_dir.glob("python3.*")):
+        if candidate.is_file() and not candidate.name.endswith("-config"):
+            return candidate.resolve()
+    return None
 
 
 def _binary_changed(

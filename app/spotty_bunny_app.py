@@ -12,6 +12,7 @@ import sys
 import time
 from collections.abc import Callable
 from functools import cache, partial
+from pathlib import Path
 
 import objc
 from ApplicationServices import AXIsProcessTrusted
@@ -183,8 +184,14 @@ from app.spotty_bunny_edit import (
     line_navigation_selected_range,
 )
 from app.spotty_bunny_grant import (
+    InterpreterIdentity,
     RuntimeGrant,
+    describe_interpreter,
+    diagnose_grant,
+    grant_blocks_tap_keepalive,
+    interpreter_for_running_overlay,
     process_executable,
+    read_recorded_grant,
     runtime_grant_due,
     write_runtime_grant,
 )
@@ -289,6 +296,7 @@ STATUS_WRAP_WIDTH = PANEL_WIDTH - 2.0 * PANEL_INSET
 
 logger = logging.getLogger(__name__)
 
+_grant_keepalive_blocked_logged = False
 _last_runtime_grant: RuntimeGrant | None = None
 
 
@@ -1486,10 +1494,20 @@ def run_spotty_bunny_app() -> int:
     )
     _record_runtime_grant()
     # A tap that starts disabled is not counted here: the first health check
-    # tries to heal it and counts the failure if that does not work.
-    tap_state = TAP_STATE_OK if _install_event_tap(controller) else TAP_STATE_DISABLED
+    # tries to heal it and counts the failure if that does not work. When the
+    # cause is missing TCC grants (Homebrew Python moved, etc.), log that now
+    # so KeepAlive thrash is not the first signal (bunnify#686).
+    tap_ok = _startup_event_tap(controller)
+    if tap_ok:
+        tap_state = TAP_STATE_OK
+    elif controller.tap is None:
+        tap_state = TAP_STATE_MISSING
+    else:
+        tap_state = TAP_STATE_DISABLED
     try_write_spotty_bunny_health(tap=tap_state, reinstall_failures=0)
     reset_reinstall_failures()
+    if not tap_ok:
+        _note_grant_blocked_tap(failures=0, quiet=True)
     _register_wake_observer(controller)
     _schedule_tap_health_checks(controller)
     _schedule_default_browser_checks(controller)
@@ -1855,8 +1873,18 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
         tap_enabled=_event_tap_enabled(tap) if tap is not None else False,
     )
     if action == "reinstall":
-        logger.warning("event tap health check: tap missing; reinstalling")
-        _reinstall_event_tap(controller)
+        grants_block = _note_grant_blocked_tap(failures=0, quiet=True)
+        logger.warning(
+            "event tap health check: tap missing; reinstalling%s",
+            " (grants still look missing; trying in case they took effect)"
+            if grants_block
+            else "",
+        )
+        # Always attempt a rebuild: macOS may need a new tap after the user
+        # re-authorizes, and Create can succeed even when a prior preflight
+        # still looks false. Do not count failures toward KeepAlive exit while
+        # grants are the diagnosis (bunnify#686).
+        _reinstall_event_tap(controller, count_failure=not grants_block)
         return
     if action == "ok":
         # Only a tap still enabled a full interval after the last heal counts
@@ -1871,11 +1899,27 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
     if _event_tap_enabled(tap):
         try_write_spotty_bunny_health(tap=TAP_STATE_OK)
         return
-    failures, should_exit = process_reinstall_failure(read_spotty_bunny_health())
+    grants_ok = not _note_grant_blocked_tap(failures=0, quiet=True)
+    failures, should_exit = process_reinstall_failure(
+        read_spotty_bunny_health(), grants_ok=grants_ok
+    )
     try_write_spotty_bunny_health(tap=TAP_STATE_DISABLED, reinstall_failures=failures)
     if should_exit:
+        # Re-check grants at the exit threshold: permissions may have changed
+        # since the first diagnosis on this pass. Returns True when grants
+        # block KeepAlive exit — fall through to rebuild (same as when grants
+        # were missing from the first check). Otherwise os._exit and never
+        # returns.
         _exit_after_tap_failure(failures)
-    logger.warning("event tap health check: re-enable failed; reinstalling")
+    grants_still_block = (not grants_ok) or _note_grant_blocked_tap(
+        failures=failures, quiet=True
+    )
+    logger.warning(
+        "event tap health check: re-enable failed; reinstalling%s",
+        " (grants still look missing; trying in case they took effect)"
+        if grants_still_block
+        else "",
+    )
     _reinstall_event_tap(controller, count_failure=False)
 
 
@@ -1976,11 +2020,53 @@ def _create_event_tap_callback(
     return callback
 
 
+@cache
+def _described_running_interpreter() -> InterpreterIdentity:
+    """Hash/version the running interpreter once per process.
+
+    Health-check timers call grant diagnosis repeatedly; describe_interpreter
+    hashes binaries and may run ``python --version`` (15s timeout), which must
+    not run on every AppKit tick. The binary cannot change while this process
+    lives; Accessibility / Input Monitoring preflights stay uncached.
+    """
+    return describe_interpreter(interpreter_for_running_overlay())
+
+
+def _diagnose_own_tcc_grant():
+    """Compare this process's grants with the recorded interpreter identity."""
+    try:
+        current = _described_running_interpreter()
+    except OSError, ValueError:
+        logger.exception("could not describe the running interpreter for TCC diagnosis")
+        # Resolve so the path matches describe_interpreter / the grant record
+        # (recorded paths are always resolved; a bare sys.executable can be a
+        # symlink and would falsely look like interpreter_moved).
+        return diagnose_grant(
+            accessibility=bool(AXIsProcessTrusted()),
+            current=InterpreterIdentity(
+                path=str(Path(sys.executable).resolve()),
+                sha256=None,
+                version=None,
+            ),
+            input_monitoring=bool(CGPreflightListenEventAccess()),
+            recorded=read_recorded_grant(),
+        )
+    return diagnose_grant(
+        accessibility=bool(AXIsProcessTrusted()),
+        current=current,
+        input_monitoring=bool(CGPreflightListenEventAccess()),
+        recorded=read_recorded_grant(),
+    )
+
+
 def _event_tap_enabled(tap: object) -> bool:
     return bool(CGEventTapIsEnabled(tap))
 
 
-def _exit_after_tap_failure(failures: int) -> None:
+def _exit_after_tap_failure(failures: int) -> bool:
+    """Exit for KeepAlive restart, or return True when TCC grants block exit."""
+    if _note_grant_blocked_tap(failures=failures):
+        return True
     logger.error(
         "event tap stuck disabled after %s consecutive failed heals; the hotkey "
         "is not working; exiting so launchd (KeepAlive) restarts spotty-bunny. "
@@ -1997,7 +2083,10 @@ def _handle_reinstall_failure(
     if not count:
         try_write_spotty_bunny_health(tap=tap)
         return
-    failures, should_exit = process_reinstall_failure(read_spotty_bunny_health())
+    grants_ok = not _note_grant_blocked_tap(failures=0, quiet=True)
+    failures, should_exit = process_reinstall_failure(
+        read_spotty_bunny_health(), grants_ok=grants_ok
+    )
     try_write_spotty_bunny_health(tap=tap, reinstall_failures=failures)
     if should_exit:
         _exit_after_tap_failure(failures)
@@ -2047,6 +2136,52 @@ def _install_event_tap(controller: SpottyBunnyController) -> bool:
         return True
     logger.warning("listen-only %s event tap installed but not enabled", tap_kind)
     return False
+
+
+def _note_grant_blocked_tap(*, failures: int, quiet: bool = False) -> bool:
+    """Log grant diagnosis; refuse KeepAlive exit under launchd only.
+
+    Returns True when launchd should stay up instead of ``os._exit``. Foreground
+    runs still get the doctor steps once per process, but return False so the
+    heal-threshold exit remains. *quiet* skips the follow-up “still disabled”
+    line when the caller already warns.
+    """
+    global _grant_keepalive_blocked_logged
+    diagnosis = _diagnose_own_tcc_grant()
+    if diagnosis.healthy or not grant_blocks_tap_keepalive(diagnosis.state):
+        return False
+    launchd = _started_by_launchd()
+    if not _grant_keepalive_blocked_logged:
+        detail = " ".join(diagnosis.lines)
+        if launchd:
+            logger.error(
+                "event tap disabled (%s); staying up instead of KeepAlive-restart "
+                "thrash — run `bunnify doctor` and re-authorize. %s",
+                diagnosis.state,
+                detail,
+            )
+            if failures:
+                logger.error(
+                    "event tap heal failures so far: %s (not exiting while grants "
+                    "are missing)",
+                    failures,
+                )
+        else:
+            logger.error(
+                "event tap disabled (%s); run `bunnify doctor` and re-authorize. %s",
+                diagnosis.state,
+                detail,
+            )
+        _grant_keepalive_blocked_logged = True
+    elif not quiet:
+        if launchd:
+            logger.error(
+                "event tap still disabled (%s); not exiting for KeepAlive restart",
+                diagnosis.state,
+            )
+        else:
+            logger.error("event tap still disabled (%s)", diagnosis.state)
+    return launchd
 
 
 def _record_runtime_grant(*, time_fn: Callable[[], float] = time.time) -> None:
@@ -2137,6 +2272,29 @@ def _schedule_default_browser_checks(controller: SpottyBunnyController) -> None:
             None,
             repeats,
         )
+
+
+def _started_by_launchd() -> bool:
+    """True when this overlay was started by the Spotty Bunny LaunchAgent."""
+    return os.environ.get("XPC_SERVICE_NAME") == AGENT_LABEL
+
+
+def _startup_event_tap(controller: SpottyBunnyController) -> bool:
+    """Install the chord tap at launch; stay up only under launchd + TCC miss.
+
+    Create-None used to exit (cli → KeepAlive thrash). Under launchd, stay up
+    when grants explain the failure. A foreground ``spotty-bunny`` always
+    re-raises so the CLI still prints ``EVENT_TAP_FAILED_MESSAGE``
+    (bunnify#686).
+    """
+    try:
+        return _install_event_tap(controller)
+    except SpottyBunnyEventTapError:
+        logger.exception("event tap was not created")
+        controller.tap = None
+        if not _started_by_launchd() or not _note_grant_blocked_tap(failures=0):
+            raise
+        return False
 
 
 def _teardown_event_tap(controller: SpottyBunnyController) -> None:
