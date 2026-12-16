@@ -302,3 +302,17 @@ class CacheProblemWordingTests(SimpleTestCase):
         )
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("older Bunnify", problems[0])
+
+
+class DoctorOldCacheEmailTests(SimpleTestCase):
+    def test_an_email_shaped_name_in_an_old_cache_is_a_problem_without_a_live_list(
+        self,
+    ) -> None:
+        uses = [ProfileUse("edge", "me@x.example", "default_browser profile")]
+        facts = {
+            "edge": BrowserFacts(
+                "edge", "denied", None, {"Default": "me@x.example"}, "", None, None
+            )
+        }
+        check = profiles_check(uses, facts)
+        self.assertIn("older Bunnify", check.detail)

@@ -152,7 +152,7 @@ def _use_verdict(
 
     ``None`` when its name resolves to exactly one profile.
     """
-    from app.browser_launch import match_profile_dirs
+    from app.browser_launch import looks_like_account, match_profile_dirs
 
     if browser is None:
         # Only installed browsers have facts, so this one is not installed:
@@ -168,6 +168,10 @@ def _use_verdict(
         return "unverified", f'"{use.name}" ({use.source})'
     accounts = browser.live_accounts if live else browser.cache_accounts
     matches, by_account = match_profile_dirs(use.name, known, accounts)
+    if not live and accounts is None and looks_like_account(use.name):
+        # The launcher refuses an email-shaped pin against a list with no
+        # account data, even when a display name happens to match.
+        return "problem", _unresolved(use, known, accounts, [], False, remembered=True)
     if len(matches) == 1:
         return None
     message = _unresolved(
