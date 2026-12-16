@@ -242,3 +242,33 @@ class DoctorWordingTests(SimpleTestCase):
         self.assertIn('no profile "hcma @ BRK Tech"', detail)
         self.assertNotIn("signed-in account", detail)
         self.assertIn('"Work" (w@x.test)', detail)
+
+
+class DefaultChoiceCollisionTests(SimpleTestCase):
+    def test_a_name_equal_to_another_profiles_account_cannot_be_saved(self) -> None:
+        found = {
+            "edge": [
+                ProfileInfo("Default", "me@home.example"),
+                ProfileInfo("Profile 1", "Other", "me@home.example"),
+                ProfileInfo("Profile 2", "Unique"),
+            ]
+        }
+        lines: list[str] = []
+        pending = ["1", "3"]
+        with (
+            patch("app.browsers.sys.platform", "darwin"),
+            tempfile.TemporaryDirectory() as tmp,
+        ):
+            path = Path(tmp) / "config.toml"
+            run_browsers(
+                ["default"],
+                env_path=path,
+                print_fn=lines.append,
+                prompt_fn=lambda _m: pending.pop(0),
+                found=found,
+            )
+            saved = path.read_text(encoding="utf-8")
+        text = "\n".join(lines)
+        self.assertIn('"me@home.example" names 2 Edge profiles', text)
+        self.assertNotIn('"me@home.example"\n', saved)
+        self.assertIn('default_browser_profile = "Unique"', saved)

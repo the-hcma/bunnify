@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-from collections import Counter
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -293,6 +292,20 @@ def run_browsers(
     return 0
 
 
+def _profiles_selected_by_name(name: str, siblings: Sequence[ProfileInfo]) -> int:
+    """How many of *siblings* the pin *name* selects, by display name or account.
+
+    A saved default is a pin, so a name that is also another profile's account
+    email selects both and could never launch.
+    """
+    selected, _ = match_profile_dirs(
+        name,
+        {i.directory: i.name for i in siblings},
+        {i.directory: i.account for i in siblings if i.account},
+    )
+    return len(selected)
+
+
 def _choose_default(
     profiles: dict[str, list[ProfileInfo]],
     resolved: DefaultBrowser,
@@ -383,14 +396,19 @@ def _ask_for_profile(
             )
         )
         prompt = NO_PROFILES_PROMPT
-    names = Counter((app, info.name) for app, info in choices)
+    matches = {
+        (app, info.directory): _profiles_selected_by_name(
+            info.name, profiles.get(app, ())
+        )
+        for app, info in choices
+    }
     for number, (app, info) in enumerate(choices, start=1):
         marker = (
             colors.ok("  ← current default")
             if _is_default(current, app, info, system_app, profiles.get(app, ()))
             else ""
         )
-        if names[(app, info.name)] > 1:
+        if matches[(app, info.directory)] > 1:
             marker += colors.warn("  (name shared; rename it in the browser first)")
         log(_format_choice(number, app, info, colors, marker))
     invalid = 0
@@ -408,10 +426,10 @@ def _ask_for_profile(
             return ABORTED
         if choices and raw.isdecimal() and 1 <= int(raw) <= len(choices):
             app, info = choices[int(raw) - 1]
-            if names[(app, info.name)] > 1:
+            if matches[(app, info.directory)] > 1:
                 log(
                     colors.warn(
-                        f'"{info.name}" names {names[(app, info.name)]} '
+                        f'"{info.name}" names {matches[(app, info.directory)]} '
                         f"{display_name(app)} profiles; rename one in the "
                         "browser so Bunnify can tell them apart."
                     )
