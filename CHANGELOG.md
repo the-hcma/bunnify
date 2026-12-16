@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.8.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.7.2...bunnify-v1.8.0) (2026-12-16)
+
+
+### Features
+
+* **browser:** pin a profile by its signed-in account email ([#693](https://github.com/the-hcma/bunnify/issues/693)) ([0501d26](https://github.com/the-hcma/bunnify/commit/0501d26803521756f20316998cf5f2c8a094a3f3))
+
+
+### Bug Fixes
+
+* **ci:** run CI on pull_request and merge_group only, not on push ([#691](https://github.com/the-hcma/bunnify/issues/691)) ([96aeb8d](https://github.com/the-hcma/bunnify/commit/96aeb8d11d9c61d755b6c7619d3124a561c5beee))
+
 ## [1.7.2](https://github.com/the-hcma/bunnify/compare/bunnify-v1.7.1...bunnify-v1.7.2) (2026-12-12)
 
 
