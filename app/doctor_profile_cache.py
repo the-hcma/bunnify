@@ -52,17 +52,21 @@ def cache_problems(
         if not live_dirs:
             continue
         cached_dirs, _ = match_profile_dirs(name, cache, cache_accounts)
-        if not cached_dirs:
-            if cache_accounts is None and looks_like_account(name):
-                problems.append(
-                    f'{label}: the app does not know "{name}", which exists now: '
-                    "its remembered list was saved by an older Bunnify and holds "
-                    "no account emails"
-                )
-            else:
-                problems.append(
-                    f'{label}: the app does not know "{name}", which exists now'
-                )
+        if cache_accounts is None and looks_like_account(name):
+            problems.append(
+                f'{label}: the app cannot resolve "{name}", which exists now: '
+                "its remembered list was saved by an older Bunnify and holds "
+                "no account emails"
+            )
+        elif not cached_dirs:
+            problems.append(
+                f'{label}: the app does not know "{name}", which exists now'
+            )
+        elif len(cached_dirs) > 1 and cached_dirs != live_dirs:
+            problems.append(
+                f'{label}: the app rejects "{name}" as ambiguous: its remembered '
+                f"list has it on {', '.join(cached_dirs)}, so links open nothing"
+            )
         elif cached_dirs != live_dirs:
             problems.append(
                 f'{label}: the app resolves "{name}" to '

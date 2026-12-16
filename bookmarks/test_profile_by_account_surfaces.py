@@ -10,6 +10,7 @@ from django.test import SimpleTestCase
 
 from app.browser_launch import ProfileInfo, save_profile_cache
 from app.browsers import run_browsers
+from app.doctor_profile_cache import cache_problems
 from app.doctor_profiles import (
     BrowserFacts,
     ProfileUse,
@@ -272,3 +273,32 @@ class DefaultChoiceCollisionTests(SimpleTestCase):
         self.assertIn('"me@home.example" names 2 Edge profiles', text)
         self.assertNotIn('"me@home.example"\n', saved)
         self.assertIn('default_browser_profile = "Unique"', saved)
+
+
+class CacheProblemWordingTests(SimpleTestCase):
+    def test_an_ambiguous_remembered_match_is_reported_as_ambiguous(self) -> None:
+        problems = cache_problems(
+            "edge",
+            {"me@x.example"},
+            {"Default": "A"},
+            {"Default": "A", "Profile 1": "B"},
+            {"Default": "me@x.example"},
+            {"Default": "me@x.example", "Profile 1": "me@x.example"},
+        )
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("ambiguous", problems[0])
+        self.assertNotIn("wrong profile", problems[0])
+
+    def test_an_email_against_an_old_cache_is_a_problem_even_when_names_match(
+        self,
+    ) -> None:
+        problems = cache_problems(
+            "edge",
+            {"me@x.example"},
+            {"Default": "me@x.example"},
+            {"Default": "me@x.example"},
+            {"Default": "me@x.example"},
+            None,
+        )
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("older Bunnify", problems[0])

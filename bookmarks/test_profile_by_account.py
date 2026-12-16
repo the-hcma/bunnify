@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import errno
 import json
+import os
+import sys
 import tempfile
 from pathlib import Path
+from unittest import skipIf
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -294,6 +297,27 @@ class CacheTests(_Case):
         text = str(ctx.exception)
         self.assertIn("older Bunnify", text)
         self.assertIn("links install", text)
+
+    @skipIf(sys.platform == "win32", "POSIX permission bits")
+    def test_the_cache_holds_emails_so_it_is_owner_only_even_over_an_old_file(
+        self,
+    ) -> None:
+        self._write_cache({"user_data": str(self.user_data), "profiles": {}})
+        entry = _cache_file(self.cache, self.user_data)
+        entry.chmod(0o644)
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+        _profiles_for_launch(self.user_data, self.cache)
+        self.assertEqual(entry.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(entry.parent.glob("*.tmp")), [])
+
+    def test_an_old_cache_never_guesses_an_email_shaped_name(self) -> None:
+        self._write_cache(
+            {"user_data": str(self.user_data), "profiles": {"Default": "me@x.example"}}
+        )
+        with self.deny_reads(), self.assertRaises(BrowserProfileNotFoundError) as ctx:
+            self.plan("me@x.example")
+        self.assertIn("older Bunnify", str(ctx.exception))
 
     def test_a_live_read_upgrades_an_old_cache_file(self) -> None:
         self._write_cache(

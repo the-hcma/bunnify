@@ -519,19 +519,22 @@ def save_profile_cache(
     scratch = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        scratch.write_text(
-            json.dumps(
-                {
-                    "version": PROFILE_CACHE_VERSION,
-                    "user_data": str(user_data),
-                    "profiles": dict(profiles),
-                    "accounts": dict(accounts or {}),
-                },
-                indent=2,
-                sort_keys=True,
-            ),
-            encoding="utf-8",
+        payload = json.dumps(
+            {
+                "version": PROFILE_CACHE_VERSION,
+                "user_data": str(user_data),
+                "profiles": dict(profiles),
+                "accounts": dict(accounts or {}),
+            },
+            indent=2,
+            sort_keys=True,
         )
+        # The file holds signed-in account emails: owner-only from creation,
+        # whatever the umask, and the replace carries that over an older cache.
+        scratch.unlink(missing_ok=True)
+        fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
         os.replace(scratch, target)
     except OSError:
         pass
@@ -735,6 +738,19 @@ def plan_launch(
                 f"Cannot locate {_DISPLAY_NAMES[app]} profile data on this machine"
             )
         known = _profiles_for_launch(data_dir, profile_cache)
+        if (
+            known.from_cache
+            and not known.accounts_known
+            and looks_like_account(spec.profile)
+        ):
+            # Without account data an email-shaped pin could match a profile by
+            # name while another is signed in as that email; the live resolver
+            # would call that ambiguous, so do not guess from an old list.
+            raise BrowserProfileNotFoundError(
+                f'Cannot resolve "{spec.profile}" (an account email) from the list '
+                "remembered by an older Bunnify, which holds no account emails. "
+                "Run `spotty-bunny links install` from a terminal to refresh it."
+            )
         try:
             profile_dir = resolve_profile_dir(app, spec.profile, known, known.accounts)
         except BrowserProfileNotFoundError as exc:
