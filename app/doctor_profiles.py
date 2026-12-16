@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from app.doctor_model import Check
+from app.doctor_profile_cache import cache_is_stale, cache_problems
 
 if TYPE_CHECKING:
     from app.browser_spec import BrowserSpec
@@ -40,6 +41,11 @@ class BrowserFacts:
     cache: Mapping[str, str] | None = None
     """The list the app resolves names from, or ``None`` when nothing is remembered."""
     reason: str = ""
+    live_accounts: Mapping[str, str] | None = None
+    """Profile directory to signed-in account, when :attr:`access` is ``read``."""
+    cache_accounts: Mapping[str, str] | None = None
+    """The remembered accounts; ``None`` when the remembered list was saved
+    before accounts were kept (it cannot resolve an email), as opposed to ``{}``."""
 
 
 @dataclass(frozen=True)
@@ -89,8 +95,8 @@ def gather_facts(
         BrowserProfilesAccessError,
         BrowserProfilesMissingError,
         find_installed_app,
-        list_profiles,
-        load_profile_cache,
+        list_profile_details,
+        load_profile_cache_details,
         user_data_dir,
     )
 
@@ -104,17 +110,28 @@ def gather_facts(
         user_data = user_data_dir(app, platform=platform, home=home)
         if user_data is None:
             continue
-        cache = load_profile_cache(cache_path, user_data)
+        remembered = load_profile_cache_details(cache_path, user_data)
+        cache, cache_accounts = remembered if remembered is not None else (None, None)
         try:
-            live = list_profiles(user_data)
+            details = list_profile_details(user_data)
         except BrowserProfilesMissingError as exc:
-            facts[app] = BrowserFacts(app, "missing", None, cache, str(exc))
+            facts[app] = BrowserFacts(
+                app, "missing", None, cache, str(exc), None, cache_accounts
+            )
         except BrowserProfilesAccessError as exc:
-            facts[app] = BrowserFacts(app, "denied", None, cache, str(exc))
+            facts[app] = BrowserFacts(
+                app, "denied", None, cache, str(exc), None, cache_accounts
+            )
         except BrowserLaunchError as exc:
-            facts[app] = BrowserFacts(app, "error", None, cache, str(exc))
+            facts[app] = BrowserFacts(
+                app, "error", None, cache, str(exc), None, cache_accounts
+            )
         else:
-            facts[app] = BrowserFacts(app, "read", live, cache)
+            live = {info.directory: info.name for info in details}
+            live_accounts = {i.directory: i.account for i in details if i.account}
+            facts[app] = BrowserFacts(
+                app, "read", live, cache, "", live_accounts, cache_accounts
+            )
     return facts
 
 
@@ -128,13 +145,87 @@ def _quoted(names: Sequence[str]) -> str:
     return ", ".join(f'"{name}"' for name in sorted(names)) or "none"
 
 
+def _use_verdict(
+    use: ProfileUse, browser: BrowserFacts | None
+) -> tuple[Literal["problem", "unverified"], str] | None:
+    """Why ``use`` cannot be opened (``problem``) or checked (``unverified``).
+
+    ``None`` when its name resolves to exactly one profile.
+    """
+    from app.browser_launch import looks_like_account, match_profile_dirs
+
+    if browser is None:
+        # Only installed browsers have facts, so this one is not installed:
+        # every link the rule matches would fail with that message.
+        return (
+            "problem",
+            f'{_label(use.app)} is not installed, so profile "{use.name}" '
+            f"({use.source}) cannot be opened",
+        )
+    live = browser.live is not None
+    known = browser.live if live else browser.cache
+    if known is None:
+        return "unverified", f'"{use.name}" ({use.source})'
+    accounts = browser.live_accounts if live else browser.cache_accounts
+    matches, by_account = match_profile_dirs(use.name, known, accounts)
+    if not live and accounts is None and looks_like_account(use.name):
+        # The launcher refuses an email-shaped pin against a list with no
+        # account data, even when a display name happens to match.
+        return "problem", _unresolved(use, known, accounts, [], False, remembered=True)
+    if len(matches) == 1:
+        return None
+    message = _unresolved(
+        use, known, accounts, matches, by_account, remembered=not live
+    )
+    return "problem", message
+
+
+def _unresolved(
+    use: ProfileUse,
+    known: Mapping[str, str],
+    accounts: Mapping[str, str] | None,
+    matches: Sequence[str],
+    by_account: bool,
+    *,
+    remembered: bool,
+) -> str:
+    """The doctor's message for a name that matches zero profiles or several."""
+    from app.browser_launch import describe_profiles, looks_like_account
+
+    label = _label(use.app)
+    if matches and by_account:
+        return (
+            f'{label} has {len(matches)} profiles that "{use.name}" names by '
+            f"display name or account ({use.source}): {', '.join(matches)}; sign "
+            "one out of the shared account, rename a profile whose display name is "
+            "that email, or pin the one you mean by a display name that matches "
+            "only it"
+        )
+    if matches:
+        return (
+            f'{label} has {len(matches)} profiles named "{use.name}" '
+            f"({use.source}); rename one"
+        )
+    shown = describe_profiles(known, accounts)
+    account = looks_like_account(use.name)
+    if remembered and accounts is None and account:
+        return (
+            f'{label}: "{use.name}" ({use.source}) names an account, but the app\'s '
+            "remembered list was saved by an older Bunnify and holds no account "
+            f"emails; it has {shown}"
+        )
+    by = ", by name or signed-in account" if account else ""
+    return f'{label} has no profile "{use.name}" ({use.source}){by}; it has {shown}'
+
+
 def profiles_check(
     uses: Sequence[ProfileUse], facts: Mapping[str, BrowserFacts]
 ) -> Check:
     """Every profile a rule or the default names must exist in its browser.
 
     The live list decides when this process can read it; otherwise the
-    remembered list does, the same one the app falls back to.
+    remembered list does, the same one the app falls back to. A name is a
+    profile's display name or the account signed in to it (an email).
     """
     label = "profiles named in url_rules and default_browser exist"
     if not uses:
@@ -142,33 +233,9 @@ def profiles_check(
     problems: list[str] = []
     unverified: list[str] = []
     for use in uses:
-        browser = facts.get(use.app)
-        if browser is None:
-            # Only installed browsers have facts, so this one is not installed:
-            # every link the rule matches would fail with that message.
-            problems.append(
-                f'{_label(use.app)} is not installed, so profile "{use.name}" '
-                f"({use.source}) cannot be opened"
-            )
-            continue
-        known = browser.live if browser.live is not None else browser.cache
-        if known is None:
-            unverified.append(f'"{use.name}" ({use.source})')
-            continue
-        matches = [d for d, name in known.items() if name == use.name]
-        if len(matches) == 1:
-            continue
-        shown = _quoted(list(known.values()))
-        if matches:
-            problems.append(
-                f'{_label(use.app)} has {len(matches)} profiles named "{use.name}" '
-                f"({use.source}); rename one"
-            )
-        else:
-            problems.append(
-                f'{_label(use.app)} has no profile "{use.name}" ({use.source}); '
-                f"it has {shown}"
-            )
+        verdict = _use_verdict(use, facts.get(use.app))
+        if verdict is not None:
+            (problems if verdict[0] == "problem" else unverified).append(verdict[1])
     if problems:
         return Check(
             "links_profiles",
@@ -226,11 +293,18 @@ def cache_check(uses: Sequence[ProfileUse], facts: Mapping[str, BrowserFacts]) -
             # there is nothing to compare the remembered one with.
             unverified.append(_label(app))
             continue
-        problems = _cache_problems(app, names, browser.live, browser.cache)
+        problems = cache_problems(
+            app,
+            names,
+            browser.live,
+            browser.cache,
+            browser.live_accounts,
+            browser.cache_accounts,
+        )
         failures.extend(problems)
         if problems:
             continue
-        if dict(browser.cache) != dict(browser.live):
+        if cache_is_stale(browser):
             stale.append(_label(app))
     if failures:
         return Check(
@@ -245,8 +319,8 @@ def cache_check(uses: Sequence[ProfileUse], facts: Mapping[str, BrowserFacts]) -
             "links_profile_cache",
             label,
             "warn",
-            f"{', '.join(stale)}: profiles were created, renamed or removed since "
-            "the last terminal run",
+            f"{', '.join(stale)}: profiles were created, renamed, signed in or "
+            "removed since the last terminal run",
             LINKS_REFRESH_FIX,
         )
     if unverified:
@@ -258,38 +332,6 @@ def cache_check(uses: Sequence[ProfileUse], facts: Mapping[str, BrowserFacts]) -
             "list from here",
         )
     return Check("links_profile_cache", label, "ok", "matches the live list")
-
-
-def _cache_problems(
-    app: str,
-    names: set[str],
-    live: Mapping[str, str],
-    cache: Mapping[str, str],
-) -> list[str]:
-    """Names the app would resolve differently from (or not at all in) the live list.
-
-    A name that exists live must lead to the same folder in the remembered list:
-    one that is missing there is unknown to the app, and one that points at
-    another folder would open the link in the wrong profile. Names that exist
-    nowhere live are for :func:`profiles_check`.
-    """
-    problems: list[str] = []
-    for name in sorted(names):
-        live_dirs = sorted(d for d, n in live.items() if n == name)
-        if not live_dirs:
-            continue
-        cached_dirs = sorted(d for d, n in cache.items() if n == name)
-        if not cached_dirs:
-            problems.append(
-                f'{_label(app)}: the app does not know "{name}", which exists now'
-            )
-        elif cached_dirs != live_dirs:
-            problems.append(
-                f'{_label(app)}: the app resolves "{name}" to '
-                f"{', '.join(cached_dirs)}, but it is now {', '.join(live_dirs)}, so "
-                "links open in the wrong profile"
-            )
-    return problems
 
 
 def _set_value(value: str | None) -> str | None:

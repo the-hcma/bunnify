@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import sys
-from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import click
@@ -27,6 +26,7 @@ from app.browser_launch import (
     detect_default_browser_id,
     display_name,
     installed_browser_profiles,
+    match_profile_dirs,
 )
 from app.browser_spec import BrowserSpec
 from app.theme import Theme
@@ -99,14 +99,33 @@ def _is_default(
     app: str,
     info: ProfileInfo,
     system_app: str | None,
+    siblings: Sequence[ProfileInfo] = (),
 ) -> bool:
     """True when *info* in browser *app* is what *spec* selects.
 
     A profile-only default (no browser named) applies to the system default
     browser only, so it is not marked in another browser that happens to have a
-    profile of the same name, nor when the system default is unknown.
+    profile of the same name, nor when the system default is unknown. The
+    default names the profile by display name or by signed-in account, the same
+    way a shortcut's pin does. *siblings* are all of that browser's profiles: a
+    pin that selects more than one of them through an account is ambiguous, so a
+    launch with it fails and no row is marked as the default it would open.
     """
-    if spec is None or spec.profile is None or spec.profile != info.name:
+    if spec is None or spec.profile is None:
+        return False
+    everywhere, by_account = match_profile_dirs(
+        spec.profile,
+        {i.directory: i.name for i in siblings},
+        {i.directory: i.account for i in siblings if i.account},
+    )
+    if by_account and len(everywhere) > 1:
+        return False
+    selected, _ = match_profile_dirs(
+        spec.profile,
+        {info.directory: info.name},
+        {info.directory: info.account} if info.account else None,
+    )
+    if not selected:
         return False
     return (spec.app if spec.app is not None else system_app) == app
 
@@ -255,7 +274,7 @@ def run_browsers(
         for info in infos:
             marker = (
                 colors.ok("  ← default for unpinned shortcuts")
-                if _is_default(current, app, info, system_default)
+                if _is_default(current, app, info, system_default, infos)
                 else ""
             )
             log(_format_choice(None, app, info, colors, marker))
@@ -264,11 +283,27 @@ def run_browsers(
     log(f"Default for unpinned shortcuts: {_describe(current)}{where}")
     log(
         "Pin one shortcut with "
-        '"browser": {"app": "edge", "profile": "<name>"} in its bookmark; '
-        "use the profile name exactly as listed. Set this host's default with: "
+        '"browser": {"app": "edge", "profile": "<name or account email>"} in its '
+        "bookmark; use the profile name exactly as listed, or the account shown "
+        "beside it (the email is case-insensitive and survives a rename). Set "
+        "this host's default with: "
         "bunnify browsers default (or all hosts: bunnify browsers default global)"
     )
     return 0
+
+
+def _profiles_selected_by_name(name: str, siblings: Sequence[ProfileInfo]) -> int:
+    """How many of *siblings* the pin *name* selects, by display name or account.
+
+    A saved default is a pin, so a name that is also another profile's account
+    email selects both and could never launch.
+    """
+    selected, _ = match_profile_dirs(
+        name,
+        {i.directory: i.name for i in siblings},
+        {i.directory: i.account for i in siblings if i.account},
+    )
+    return len(selected)
 
 
 def _choose_default(
@@ -361,14 +396,19 @@ def _ask_for_profile(
             )
         )
         prompt = NO_PROFILES_PROMPT
-    names = Counter((app, info.name) for app, info in choices)
+    matches = {
+        (app, info.directory): _profiles_selected_by_name(
+            info.name, profiles.get(app, ())
+        )
+        for app, info in choices
+    }
     for number, (app, info) in enumerate(choices, start=1):
         marker = (
             colors.ok("  ← current default")
-            if _is_default(current, app, info, system_app)
+            if _is_default(current, app, info, system_app, profiles.get(app, ()))
             else ""
         )
-        if names[(app, info.name)] > 1:
+        if matches[(app, info.directory)] > 1:
             marker += colors.warn("  (name shared; rename it in the browser first)")
         log(_format_choice(number, app, info, colors, marker))
     invalid = 0
@@ -386,10 +426,10 @@ def _ask_for_profile(
             return ABORTED
         if choices and raw.isdecimal() and 1 <= int(raw) <= len(choices):
             app, info = choices[int(raw) - 1]
-            if names[(app, info.name)] > 1:
+            if matches[(app, info.directory)] > 1:
                 log(
                     colors.warn(
-                        f'"{info.name}" names {names[(app, info.name)]} '
+                        f'"{info.name}" names {matches[(app, info.directory)]} '
                         f"{display_name(app)} profiles; rename one in the "
                         "browser so Bunnify can tell them apart."
                     )

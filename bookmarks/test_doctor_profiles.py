@@ -344,7 +344,7 @@ class GatherFactsTests(SimpleTestCase):
             cache_path = home / "cache" / "browser-profiles.json"
             save_profile_cache(cache_path, user_data, {"Default": "Work"})
             with patch(
-                "app.browser_launch.list_profiles",
+                "app.browser_launch.list_profile_details",
                 side_effect=BrowserProfilesAccessError("denied"),
             ):
                 facts = self._facts(home, cache_path)
