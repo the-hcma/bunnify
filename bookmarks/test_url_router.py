@@ -11,7 +11,13 @@ from unittest.mock import MagicMock, patch
 from click.testing import CliRunner
 from django.test import SimpleTestCase
 
-from app.browser_launch import BrowserLaunchError, LaunchPlan, launch, plan_launch
+from app.browser_launch import (
+    BrowserLaunchError,
+    LaunchPlan,
+    ProfileInfo,
+    launch,
+    plan_launch,
+)
 from app.browser_spec import BrowserSpec
 from app.cli import main
 from app.config import ConfigParseError, read_scoped_config_tables
@@ -512,8 +518,11 @@ class RouteCommandTests(_ConfigCase):
                 return_value="/Applications/Microsoft Edge.app",
             ),
             patch(
-                "app.browser_launch.list_profiles",
-                side_effect=lambda _dir: {d: n for n, d in profiles["edge"].items()},
+                "app.browser_launch.list_profile_details",
+                side_effect=lambda _dir: [
+                    ProfileInfo(directory=d, name=n)
+                    for n, d in profiles["edge"].items()
+                ],
             ),
             patch("app.browser_launch.user_data_dir", return_value=Path("/x")),
         ):

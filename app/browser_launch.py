@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
@@ -26,6 +27,10 @@ from app.config import current_host, data_dir
 
 LAUNCH_TIMEOUT_SECONDS = 10.0
 PROFILE_CACHE_NAME = "browser-profiles.json"
+PROFILE_CACHE_VERSION = 2
+"""Version 2 added the signed-in accounts next to the names. A file without a
+``version`` is version 1: it still resolves names, it just cannot resolve an
+account email until a terminal run refreshes it."""
 
 _MAC_APP_NAMES = {"edge": "Microsoft Edge", "chrome": "Google Chrome"}
 _MAC_BUNDLE_IDS = {
@@ -387,24 +392,96 @@ def display_name(app: str) -> str:
     return _DISPLAY_NAMES[app]
 
 
-def resolve_profile_dir(app: str, profile: str, profiles: Mapping[str, str]) -> str:
-    """Return the directory of the profile named exactly ``profile``."""
-    matches = sorted(d for d, name in profiles.items() if name == profile)
+_ACCOUNT_PATTERN = re.compile(r"[^@\s]+@[^@\s]+")
+
+
+def looks_like_account(pin: str) -> bool:
+    """True for a pin shaped like an account email (``me@example.com``).
+
+    Only used to decide whether an error should talk about accounts: a display
+    name such as ``hcma @ BRK Tech`` has spaces around its ``@`` and is not one.
+    """
+    return _ACCOUNT_PATTERN.fullmatch(pin) is not None
+
+
+def match_profile_dirs(
+    profile: str,
+    names: Mapping[str, str],
+    accounts: Mapping[str, str] | None = None,
+) -> tuple[list[str], bool]:
+    """Directories a ``profile`` pin selects, and whether an account matched.
+
+    A pin is the profile's display name (exact, case-sensitive) or the account
+    signed in to it (an email, case-insensitive). Both are looked at together
+    so a name that happens to equal another profile's email is reported as the
+    ambiguity it is, never resolved by picking one silently.
+    """
+    wanted = profile.casefold()
+    by_account = {d for d, a in (accounts or {}).items() if a.casefold() == wanted}
+    by_name = {d for d, n in names.items() if n == profile}
+    return sorted(by_account | by_name), bool(by_account)
+
+
+def describe_profiles(
+    names: Mapping[str, str], accounts: Mapping[str, str] | None = None
+) -> str:
+    """``"Work" (me@corp.example), "Home"`` for an error message, sorted by name."""
+    shown = accounts or {}
+    items = sorted(names.items(), key=lambda item: (item[1], item[0]))
+    parts = [
+        f'"{name}" ({shown[directory]})' if directory in shown else f'"{name}"'
+        for directory, name in items
+    ]
+    return ", ".join(parts) or "none"
+
+
+def resolve_profile_dir(
+    app: str,
+    profile: str,
+    profiles: Mapping[str, str],
+    accounts: Mapping[str, str] | None = None,
+) -> str:
+    """Return the directory of the profile ``profile`` names, or raise.
+
+    ``profile`` is a display name (exact) or a signed-in account email
+    (case-insensitive); ``accounts`` maps directory to account. More than one
+    match is an error: the shortcut never guesses between profiles.
+    """
+    matches, by_account = match_profile_dirs(profile, profiles, accounts)
     if len(matches) == 1:
         return matches[0]
     label = _DISPLAY_NAMES[app]
     if len(matches) > 1:
-        raise BrowserLaunchError(
-            f'{label} has {len(matches)} profiles named "{profile}" '
-            f"({', '.join(matches)}); rename one so the shortcut is unambiguous"
+        if not by_account:
+            raise BrowserLaunchError(
+                f'{label} has {len(matches)} profiles named "{profile}" '
+                f"({', '.join(matches)}); rename one so the shortcut is unambiguous"
+            )
+        shown = accounts or {}
+        candidates = ", ".join(
+            f'{d} ("{profiles.get(d, d)}"'
+            + (f", {shown[d]}" if d in shown else "")
+            + ")"
+            for d in matches
         )
-    available = ", ".join(f'"{n}"' for n in sorted(profiles.values())) or "none"
+        raise BrowserLaunchError(
+            f'{label} has {len(matches)} profiles that "{profile}" names by '
+            f"display name or signed-in account: {candidates}. Nothing was opened "
+            "because it would be a guess. Sign one profile out of the shared "
+            "account, rename a profile whose display name is that email, or pin "
+            "the one you mean by a display name that matches only it"
+        )
+    available = describe_profiles(profiles, accounts)
+    account = looks_like_account(profile)
     raise BrowserProfileNotFoundError(
-        f'{label} has no profile named "{profile}" on this machine ({current_host()}). '
+        f'{label} has no profile named "{profile}"'
+        f"{' (or signed in as that account)' if account else ''} "
+        f"on this machine ({current_host()}). "
         "This shortcut was probably set up for a different machine (for example a "
         "work laptop), so nothing was opened. "
         f"Profiles here: {available}. To use it here, create or rename a profile "
-        "with that exact name, or point the shortcut at one of these."
+        f"with that exact name, {'sign one in as that account, ' if account else ''}"
+        "or point the shortcut at one of these."
     )
 
 
@@ -424,9 +501,15 @@ def _cache_file(cache_path: Path, user_data: Path) -> Path:
 
 
 def save_profile_cache(
-    cache_path: Path, user_data: Path, profiles: Mapping[str, str]
+    cache_path: Path,
+    user_data: Path,
+    profiles: Mapping[str, str],
+    accounts: Mapping[str, str] | None = None,
 ) -> None:
     """Remember ``profiles`` (directory to display name) for ``user_data``.
+
+    ``accounts`` (directory to signed-in account) is kept beside the names so
+    a pin by email resolves from the remembered list too.
 
     Best effort: a cache that cannot be written is only a missed optimization.
     """
@@ -438,7 +521,12 @@ def save_profile_cache(
         target.parent.mkdir(parents=True, exist_ok=True)
         scratch.write_text(
             json.dumps(
-                {"user_data": str(user_data), "profiles": dict(profiles)},
+                {
+                    "version": PROFILE_CACHE_VERSION,
+                    "user_data": str(user_data),
+                    "profiles": dict(profiles),
+                    "accounts": dict(accounts or {}),
+                },
                 indent=2,
                 sort_keys=True,
             ),
@@ -454,8 +542,15 @@ def save_profile_cache(
             pass  # best effort, like the write itself
 
 
-def load_profile_cache(cache_path: Path, user_data: Path) -> dict[str, str] | None:
-    """The remembered profiles for ``user_data``, or ``None`` when there are none."""
+def load_profile_cache_details(
+    cache_path: Path, user_data: Path
+) -> tuple[dict[str, str], dict[str, str] | None] | None:
+    """The remembered ``(names, accounts)`` for ``user_data``, or ``None``.
+
+    ``accounts`` is ``None`` for a file saved before accounts were kept (or one
+    whose accounts are unusable), which still resolves names but not an email:
+    that is different from "no profile has an account", which is ``{}``.
+    """
     try:
         known = json.loads(_cache_file(cache_path, user_data).read_text("utf-8"))
     except OSError, ValueError:
@@ -472,7 +567,29 @@ def load_profile_cache(cache_path: Path, user_data: Path) -> dict[str, str] | No
         # fresh one, which the live reader refuses for the same reason.
         and (user_data / directory).is_dir()
     }
-    return cached or None
+    if not cached:
+        return None
+    raw_accounts = known.get("accounts")
+    version = known.get("version")
+    if not (
+        isinstance(version, int)
+        and not isinstance(version, bool)
+        and version >= PROFILE_CACHE_VERSION
+        and isinstance(raw_accounts, dict)
+    ):
+        return cached, None
+    accounts = {
+        directory: account
+        for directory, account in raw_accounts.items()
+        if directory in cached and isinstance(account, str) and account
+    }
+    return cached, accounts
+
+
+def load_profile_cache(cache_path: Path, user_data: Path) -> dict[str, str] | None:
+    """The remembered profiles for ``user_data``, or ``None`` when there are none."""
+    details = load_profile_cache_details(cache_path, user_data)
+    return details[0] if details is not None else None
 
 
 def refresh_profile_cache(
@@ -500,18 +617,38 @@ def refresh_profile_cache(
         if user_data is None:
             continue
         try:
-            profiles = list_profiles(user_data)
+            details = list_profile_details(user_data)
         except BrowserLaunchError:
             continue
-        save_profile_cache(cache_path, user_data, profiles)
+        save_profile_cache(
+            cache_path,
+            user_data,
+            {info.directory: info.name for info in details},
+            {info.directory: info.account for info in details if info.account},
+        )
         refreshed.append(app)
     return refreshed
 
 
 class _ProfileList(dict[str, str]):
-    """Profiles by directory; ``from_cache`` when a denied read fell back to memory."""
+    """Profiles by directory; ``from_cache`` when a denied read fell back to memory.
+
+    ``accounts`` maps directory to signed-in account. ``accounts_known`` is
+    false for a remembered list saved before accounts were kept, where an
+    email pin cannot be resolved (as opposed to matching nothing).
+    """
 
     from_cache: bool = False
+    accounts: dict[str, str]
+    accounts_known: bool = True
+
+    def __init__(
+        self,
+        names: Mapping[str, str] | None = None,
+        accounts: Mapping[str, str] | None = None,
+    ) -> None:
+        super().__init__(names or {})
+        self.accounts = dict(accounts or {})
 
 
 def _profiles_for_launch(user_data: Path, cache_path: Path | None) -> _ProfileList:
@@ -521,10 +658,10 @@ def _profiles_for_launch(user_data: Path, cache_path: Path | None) -> _ProfileLi
     browser's ``Local State``; it uses what a terminal run remembered.
     """
     try:
-        profiles = _ProfileList(list_profiles(user_data))
+        details = list_profile_details(user_data)
     except BrowserProfilesAccessError as exc:
         cached = (
-            load_profile_cache(cache_path, user_data)
+            load_profile_cache_details(cache_path, user_data)
             if cache_path is not None
             else None
         )
@@ -534,11 +671,16 @@ def _profiles_for_launch(user_data: Path, cache_path: Path | None) -> _ProfileLi
                 "install` (or any browser shortcut) from a terminal once, which "
                 "remembers the profile names for this app"
             ) from exc
-        remembered = _ProfileList(cached)
+        names, accounts = cached
+        remembered = _ProfileList(names, accounts)
         remembered.from_cache = True
+        remembered.accounts_known = accounts is not None
         return remembered
+    names = {info.directory: info.name for info in details}
+    accounts = {info.directory: info.account for info in details if info.account}
+    profiles = _ProfileList(names, accounts)
     if cache_path is not None:
-        save_profile_cache(cache_path, user_data, profiles)
+        save_profile_cache(cache_path, user_data, names, accounts)
     return profiles
 
 
@@ -594,19 +736,31 @@ def plan_launch(
             )
         known = _profiles_for_launch(data_dir, profile_cache)
         try:
-            profile_dir = resolve_profile_dir(app, spec.profile, known)
+            profile_dir = resolve_profile_dir(app, spec.profile, known, known.accounts)
         except BrowserProfileNotFoundError as exc:
             if not known.from_cache:
                 raise
             # The list is what a terminal remembered, not what exists now: the
             # profile may simply be newer than the last refresh.
-            remembered = ", ".join(f'"{n}"' for n in sorted(known.values())) or "none"
+            remembered = describe_profiles(known, known.accounts)
+            older = (
+                " The remembered list was saved by an older Bunnify and holds no "
+                "account emails, so a pin by email cannot match it."
+                if not known.accounts_known and looks_like_account(spec.profile)
+                else ""
+            )
+            account = (
+                " (or signed in as that account)"
+                if looks_like_account(spec.profile)
+                else ""
+            )
             raise BrowserProfileNotFoundError(
-                f'{_DISPLAY_NAMES[app]} has no profile named "{spec.profile}" in '
-                "the list remembered from the last terminal run (macOS blocks "
-                f"reading it from here). Remembered profiles: {remembered}. If "
-                "the profile is new or was renamed, run `spotty-bunny links "
-                "install` from a terminal to refresh it."
+                f'{_DISPLAY_NAMES[app]} has no profile named "{spec.profile}"'
+                f"{account} in the list remembered from the last "
+                "terminal run (macOS blocks reading it from here). Remembered "
+                f"profiles: {remembered}.{older} If the profile is new, was "
+                "renamed or signed in since, run `spotty-bunny links install` "
+                "from a terminal to refresh it."
             ) from exc
 
     if platform == "darwin":

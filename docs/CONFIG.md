@@ -84,7 +84,7 @@ Without a `browser` block a shortcut opens in the system default browser with it
 ```
 
 - `app` — `edge` or `chrome`. Omitted means the system default browser.
-- `profile` — the profile's exact display name as shown in the browser's profile picker (case-sensitive). Directory names such as `Profile 1` are not accepted because they differ between machines.
+- `profile` — the profile's exact display name as shown in the browser's profile picker (case-sensitive), or the account signed in to it, which is an email and is matched case-insensitively (`"profile": "me@example.com"`). The email is usually the better handle: it survives a rename and is the same on every machine that has that account signed in. Directory names such as `Profile 1` are not accepted because they differ between machines.
 - At least one of the two is required inside the block.
 
 | Set | Opens in |
@@ -95,7 +95,7 @@ Without a `browser` block a shortcut opens in the system default browser with it
 
 The default browser is read from macOS LaunchServices (`https` handler) or the Windows `UserChoice` registry key.
 
-There is no fallback: if the browser is not installed, the profile does not exist (the error lists the available profile names), two profiles share the name, or a profile-only shortcut finds a default browser that is not Edge or Chrome, Bunnify reports the error and opens nothing.
+There is no fallback: if the browser is not installed, the profile does not exist (the error lists the available profile names and their accounts), two profiles share the name, one account is signed in to two profiles, a display name is also another profile's account email (an email is checked against both, and Bunnify never guesses between them), or a profile-only shortcut finds a default browser that is not Edge or Chrome, Bunnify reports the error and opens nothing.
 
 `bunnify --dry-run` (and `--print-url`) does not launch anything but still validates the browser and profile and prints `browser: Edge, profile "Work-BRK"` on stderr.
 
@@ -103,17 +103,17 @@ Supported on macOS and Windows, from the `bunnify` CLI and Spotty Bunny. Typing 
 
 ### Finding your browser profiles
 
-A profile is identified by its display name, exactly as the browser shows it in its profile picker (case-sensitive). List the profiles Bunnify can see on this machine with:
+A profile is identified by its display name, exactly as the browser shows it in its profile picker (case-sensitive), or by the account signed in to it (an email, case-insensitive). List the profiles Bunnify can see on this machine with:
 
 ```bash
 bunnify browsers
 ```
 
-It prints, for each installed Edge and Chrome, every profile's display name, the signed-in account, and its on-disk directory (`Default`, `Profile 1`, …), and marks the default you configured. Use the **display name** in `browser.profile`, not the directory.
+It prints, for each installed Edge and Chrome, every profile's display name, the signed-in account, and its on-disk directory (`Default`, `Profile 1`, …), and marks the default you configured. Use the **display name** or the **account email** shown beside it in `browser.profile`, not the directory.
 
 You can also look inside the browser: open `edge://settings/profiles` (or `chrome://settings/manageProfile`) to see and rename profiles, and `edge://version` (or `chrome://version`) to see the current profile's on-disk path.
 
-Two profiles with the same display name cannot be told apart, so Bunnify refuses to use that name until you rename one of them in the browser.
+Two profiles with the same display name cannot be told apart, so Bunnify refuses to use that name until you rename one of them in the browser. The same goes for an account email that is signed in to two profiles, or that is also another profile's display name: sign one profile out of the shared account, rename the profile whose display name is that email, or pin the one you mean by a display name that matches only it.
 
 ### Default browser and profile
 
@@ -123,6 +123,8 @@ Pinning every shortcut is tedious, so set a default in `config.toml` (it lives t
 default_browser = "edge"
 default_browser_profile = "Work"
 ```
+
+`default_browser_profile` takes the same two forms as a shortcut's `profile`: a display name or the account email (`default_browser_profile = "me@example.com"`). `bunnify browsers` marks the matching profile either way.
 
 That top-level pair applies to every machine that reads this file. To give one machine its own default, see [Using one config on several machines](#using-one-config-on-several-machines).
 
@@ -181,8 +183,8 @@ A shortcut's `browser` block lives in the shared `bookmarks.json`, so it names a
 ```text
 Edge has no profile named "hcma @ BRK Tech" on this machine (home-mini). This shortcut was
 probably set up for a different machine (for example a work laptop), so nothing was opened.
-Profiles here: "Personal". To use it here, create or rename a profile with that exact name,
-or point the shortcut at one of these.
+Profiles here: "Personal" (me@example.com). To use it here, create or rename a profile with
+that exact name, or point the shortcut at one of these.
 ```
 
 It never falls back to another profile, because opening a work-only page in the wrong profile is worse than not opening it.
@@ -208,7 +210,7 @@ bunnify route --dry-run https://github.com/brk-tech-labs/engage   # prints the U
 ```
 
 - **`match`** is a case-insensitive glob (`*`, `?`, `[seq]`) over the link's host plus path: no scheme, query, fragment or port. `github.com/brk-tech-*` matches `https://GitHub.com/BRK-Tech-Labs/engage?tab=readme`. It does not match `https://github.com` itself, which has no path.
-- **`browser` and/or `profile`** work as in a shortcut's `browser` block (display name, case-sensitive). A rule with only a `profile` borrows the browser from `default_browser`; a rule that names a browser (with or without a profile) does not need the default to be valid, so a typo there never stops such a link.
+- **`browser` and/or `profile`** work as in a shortcut's `browser` block (display name, case-sensitive, or the signed-in account email, case-insensitive). A rule with only a `profile` borrows the browser from `default_browser`; a rule that names a browser (with or without a profile) does not need the default to be valid, so a typo there never stops such a link.
 - **First match wins.** Put the specific rules first.
 - **Links no rule matches** open in the default browser and profile from [Default browser and profile](#default-browser-and-profile).
 - **Only `http` and `https` links** are routed; anything else is refused.
@@ -230,7 +232,7 @@ spotty-bunny links uninstall   # also what spotty-bunny uninstall runs for the a
 
 Uninstalling while Bunnify Links is the default web browser (for `http` or `https`) first asks macOS to hand the default back to Safari, then removes the app, and says what happened. macOS then shows its own confirmation, so the command tells you to answer it and waits up to a minute, re-reading the default to see whether it took. When it did not (you declined or did not answer, macOS refused, or Safari was not found), the message tells you to choose a browser in **System Settings → Desktop & Dock → Default web browser**, and the app is removed anyway. Only the `http` and `https` handlers change, and nothing is switched when Bunnify Links is not the default.
 
-The app has no Full Disk Access, so it cannot read the browser's profile list itself. Whenever bunnify can read it (opening a browser-pinned shortcut or `bunnify route` from a terminal, `spotty-bunny links install`, `spotty-bunny install`, or `spotty-bunny upgrade`; listing profiles with `bunnify browsers` does not save them), it remembers the profile names in `browser-profiles-<id>.json` files (one per browser) in the data directory, and the app resolves names from that. After you create or rename a browser profile, run `spotty-bunny links install` from a terminal to refresh the names.
+The app has no Full Disk Access, so it cannot read the browser's profile list itself. Whenever bunnify can read it (opening a browser-pinned shortcut or `bunnify route` from a terminal, `spotty-bunny links install`, `spotty-bunny install`, or `spotty-bunny upgrade`; listing profiles with `bunnify browsers` does not save them), it remembers the profile names, and the account each profile is signed in to, in `browser-profiles-<id>.json` files (one per browser) in the data directory, and the app resolves names and account emails from that. After you create, rename or sign in a browser profile, run `spotty-bunny links install` from a terminal to refresh the list. A list saved by an earlier Bunnify holds no accounts: it keeps resolving display names, and a pin by email starts working after the next terminal run rewrites it (`bunnify doctor` says so when that is what is missing).
 
 Because macOS hands HTML files to the default browser too, double-clicking a local `.html` file while Bunnify Links is the default shows a notification instead of opening it; open such files from your browser's File menu. The app also carries the `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `BUNNIFY_DATA_DIR` and `BUNNIFY_HOST` values that were set when it was installed, so it reads the same config and data as a terminal; reinstall it (`spotty-bunny links install`) after changing them. Errors the app hits are appended to `~/Library/Logs/bunnify-links.log`.
 
