@@ -1002,6 +1002,8 @@ class SpottyBunnyController(NSObject):
     def _on_history_search_text_changed(self, text: str) -> None:
         seq, needs_async = self._history_search.update_query(text)
         if needs_async:
+            self._hide_completions()
+            self._set_status(HISTORY_SEARCH_STATUS)
             self._submit_history_search(seq, text)
             return
         self._render_history_search()
