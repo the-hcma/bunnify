@@ -30,6 +30,7 @@ from app.spotty_bunny_win32_app import (
     VK_UP,
     SpottyBunnyWin32Controller,
     _subclass_edit_control,
+    _win32_bare_control_down,
 )
 
 
@@ -144,6 +145,11 @@ class FilterWithFzfTests(SimpleTestCase):
             side_effect=subprocess.TimeoutExpired(cmd="fzf", timeout=1.0),
         ):
             self.assertIsNone(filter_with_fzf(["gh"], "g", fzf_bin="/usr/bin/fzf"))
+        with patch(
+            "app.spotty_bunny_search.subprocess.run",
+            side_effect=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"),
+        ):
+            self.assertIsNone(filter_with_fzf(["gh"], "g", fzf_bin="/usr/bin/fzf"))
 
     def test_real_fzf_smoke_if_installed(self) -> None:
         binary = shutil.which("fzf")
@@ -156,9 +162,20 @@ class FilterWithFzfTests(SimpleTestCase):
         completed = subprocess.CompletedProcess(
             args=[], returncode=0, stdout="pr bunnify\0gh\0", stderr=""
         )
-        with patch(
-            "app.spotty_bunny_search.subprocess.run", return_value=completed
-        ) as run:
+        with (
+            patch.dict(
+                "app.spotty_bunny_search.os.environ",
+                {
+                    "FZF_DEFAULT_OPTS": "--print-query --exact",
+                    "FZF_DEFAULT_OPTS_FILE": "/tmp/fzf-opts",
+                    "KEEP_ME": "1",
+                },
+                clear=True,
+            ),
+            patch(
+                "app.spotty_bunny_search.subprocess.run", return_value=completed
+            ) as run,
+        ):
             result = filter_with_fzf(
                 ["gh", "pr\0bunnify", "az"], "b", fzf_bin="/usr/bin/fzf", timeout_s=0.5
             )
@@ -167,6 +184,8 @@ class FilterWithFzfTests(SimpleTestCase):
             ["/usr/bin/fzf", "--read0", "--print0", "--filter", "b"],
             input="gh\0prbunnify\0az\0",
             capture_output=True,
+            encoding="utf-8",
+            env={"KEEP_ME": "1"},
             text=True,
             check=False,
             timeout=0.5,
@@ -314,6 +333,13 @@ class Win32HistorySearchTests(SimpleTestCase):
             controller.show()
         return controller, state
 
+    def test_ctrl_r_ignored_when_alt_or_shift_held(self) -> None:
+        controller, state = self._make_controller(["az"])
+        self.assertFalse(controller.handle_edit_keydown(VK_R, control=True, alt=True))
+        self.assertFalse(controller.handle_edit_keydown(VK_R, control=True, shift=True))
+        self.assertFalse(controller._history_search.active)
+        self.assertEqual(state["rows"], [])
+
     def test_ctrl_r_ignored_when_hidden(self) -> None:
         controller, state = self._make_controller(["az"])
         controller.hide()
@@ -417,3 +443,20 @@ class Win32HistorySearchTests(SimpleTestCase):
         wndproc = win32gui.SetWindowLong.call_args.args[2]
         self.assertEqual(wndproc(1, win32con.WM_KEYDOWN, VK_R, 0), 0)
         controller.handle_edit_keydown.assert_called_once_with(VK_R, control=True)
+
+    def test_win32_bare_control_down(self) -> None:
+        win32con = MagicMock(VK_CONTROL=0x11, VK_MENU=0x12, VK_SHIFT=0x10)
+        for pressed, expected in (
+            ({0x11}, True),
+            (set(), False),
+            ({0x11, 0x12}, False),  # AltGr / Ctrl+Alt
+            ({0x11, 0x10}, False),  # Ctrl+Shift
+        ):
+            win32api = MagicMock()
+            win32api.GetKeyState.side_effect = lambda vk, p=pressed: (
+                0x8000 if vk in p else 0
+            )
+            self.assertEqual(
+                _win32_bare_control_down(win32api=win32api, win32con=win32con),
+                expected,
+            )

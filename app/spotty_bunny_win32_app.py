@@ -377,9 +377,16 @@ class SpottyBunnyWin32Controller:
 
     # -- key handling --------------------------------------------------------
 
-    def handle_edit_keydown(self, vk_code: int, *, control: bool = False) -> bool:
+    def handle_edit_keydown(
+        self,
+        vk_code: int,
+        *,
+        alt: bool = False,
+        control: bool = False,
+        shift: bool = False,
+    ) -> bool:
         """Return True when *vk_code* was handled (consumed) here."""
-        if control and vk_code == VK_R:
+        if control and not alt and not shift and vk_code == VK_R:
             self.start_history_search()
             return True
         if self._history_search.active:
@@ -1342,7 +1349,7 @@ def _create_overlay_window(
     def _is_control_down() -> bool:
         import win32api  # pyright: ignore[reportMissingModuleSource]
 
-        return bool(win32api.GetKeyState(win32con.VK_CONTROL) & 0x8000)
+        return _win32_bare_control_down(win32api=win32api, win32con=win32con)
 
     _subclass_edit_control(
         edit_hwnd,
@@ -1421,6 +1428,14 @@ def _paint_overlay(hwnd: int, theme: _OverlayTheme, *, win32con, win32gui) -> No
                 win32gui.DeleteObject(frame_pen)
         finally:
             win32gui.EndPaint(hwnd, paint)
+
+
+def _win32_bare_control_down(*, win32api, win32con) -> bool:
+    """True when Control is held and Alt/Shift are up (excludes AltGr+key)."""
+    ctrl = bool(win32api.GetKeyState(win32con.VK_CONTROL) & 0x8000)
+    alt = bool(win32api.GetKeyState(win32con.VK_MENU) & 0x8000)
+    shift = bool(win32api.GetKeyState(win32con.VK_SHIFT) & 0x8000)
+    return ctrl and not alt and not shift
 
 
 def _subclass_edit_control(

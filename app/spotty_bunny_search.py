@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess  # nosec B404 - fixed argv invocation of optional fzf binary
 from collections.abc import Callable, Sequence
@@ -234,16 +235,23 @@ def filter_with_fzf(
     if not binary:
         return None
     sanitized = [item.replace("\0", "") for item in candidates]
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"FZF_DEFAULT_OPTS", "FZF_DEFAULT_OPTS_FILE"}
+    }
     try:
         completed = subprocess.run(  # noqa: S603  # nosec B603 - fixed args, no shell
             [binary, "--read0", "--print0", "--filter", query],
             input="\0".join(sanitized) + "\0",
             capture_output=True,
+            encoding="utf-8",
+            env=env,
             text=True,
             check=False,
             timeout=timeout_s,
         )
-    except OSError, subprocess.TimeoutExpired:
+    except OSError, subprocess.TimeoutExpired, UnicodeError:
         return None
     if completed.returncode == 0:
         return [item for item in completed.stdout.split("\0") if item]
