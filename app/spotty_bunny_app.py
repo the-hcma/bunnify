@@ -170,6 +170,7 @@ from app.spotty_bunny_complete import (
     completions_for,
     field_editor_selector_name,
     github_param_completion_blocked_message,
+    is_completion_navigation_selector,
     is_tab_completion_selector,
     make_spotty_completer,
     should_auto_insert_completion,
@@ -178,6 +179,7 @@ from app.spotty_bunny_complete import (
 from app.spotty_bunny_edit import (
     edit_action_for_key,
     edit_command_modifiers_ok,
+    is_history_search_key,
     is_line_navigation_selector,
     is_line_start_selector,
     line_navigation_modifies_selection,
@@ -235,6 +237,11 @@ from app.spotty_bunny_resolve import (
     open_resolved,
     resolve_still_current,
 )
+from app.spotty_bunny_search import (
+    HISTORY_SEARCH_STATUS,
+    HistorySearchSession,
+    filter_candidates,
+)
 from app.spotty_bunny_status import (
     SHORTCUTS_LOAD_FAILED,
     canned_spotty_bunny_status_lines,
@@ -289,6 +296,9 @@ STATUS_ERROR_RGB = (1.0, 0.76, 0.52)
 STATUS_FONT_SIZE = 16.0
 STATUS_INSET = 8.0
 TABLE_HEIGHT = 140.0
+TABLE_KEY_WIDTH = 160.0
+TABLE_META_WIDTH = 400.0
+TABLE_SEARCH_WIDTH = TABLE_KEY_WIDTH + TABLE_META_WIDTH
 FIELD_LEFT = PANEL_INSET
 LOGO_LEFT = PANEL_WIDTH - FIELD_LEFT - LOGO_SIZE
 FIELD_WIDTH = LOGO_LEFT - FIELD_LEFT - LOGO_GAP
@@ -313,11 +323,14 @@ class SpottyBunnyController(NSObject):
     def controlTextDidChange_(self, _notification) -> None:
         if self._applying_completion:
             return
+        text = str(self.field.stringValue()) if self.field is not None else ""
+        if self._history_search.active:
+            self._on_history_search_text_changed(text)
+            return
         if self.status is not None and str(self.status.stringValue()):
             self._set_status("")
         if not self._completion_rows:
             return
-        text = str(self.field.stringValue()) if self.field is not None else ""
         if any(
             apply_completion(self._completion_prefix, row) == text
             for row in self._completion_rows
@@ -328,6 +341,23 @@ class SpottyBunnyController(NSObject):
     def control_textView_doCommandBySelector_(self, _control, text_view, selector):
         """Tab completions, history up/down, Home/End, dismiss on Esc/Return."""
         name = field_editor_selector_name(selector)
+        if self._history_search.active:
+            if is_tab_completion_selector(name):
+                self._accept_history_search(submit=False)
+                return True
+            if is_line_navigation_selector(name):
+                self._apply_line_navigation(text_view, name)
+                return True
+            if is_completion_navigation_selector(name):
+                self._move_history_search(name)
+                return True
+            if name in {"cancel:", "cancelOperation:"}:
+                self.dismissWithEscape_(None)
+                return True
+            if name == "insertNewline:":
+                self._accept_history_search(submit=True)
+                return True
+            return False
         if is_tab_completion_selector(name):
             self.completeWithTab_(None)
             return True
@@ -397,6 +427,10 @@ class SpottyBunnyController(NSObject):
         if self._about_open:
             self.hideAbout_(None)
             return
+        if self._history_search.active:
+            logger.info("escape → cancel history search")
+            self._cancel_history_search()
+            return
         logger.info("escape → hide")
         self.hide()
 
@@ -404,6 +438,7 @@ class SpottyBunnyController(NSObject):
         logger.info("hide panel (was visible=%s)", self.visible)
         self._resolve_seq += 1
         self._resolving = False
+        self._exit_history_search()
         self._hide_about_panel()
         self._hide_completions()
         self._set_status("")
@@ -438,6 +473,7 @@ class SpottyBunnyController(NSObject):
         self._entries: list = []
         self._escape_held = False
         self._history = HistoryNavigator()
+        self._history_search = HistorySearchSession()
         self._io = ThreadIo()
         self._logo_menu = None
         self._resolve_seq = 0
@@ -495,6 +531,7 @@ class SpottyBunnyController(NSObject):
 
     def show(self) -> None:
         self._escape_held = False
+        self._exit_history_search()
         self._history = HistoryNavigator(load_history_lines())
         self._hide_about_panel()
         self._hide_completions()
@@ -517,6 +554,31 @@ class SpottyBunnyController(NSObject):
         self._io.submit(self._load_completer, self._completer_loaded)
         if cache_is_stale(self._update_status.checked_at):
             self._schedule_update_check()
+
+    def startHistorySearch_(self, _sender) -> None:
+        """Enter ``Ctrl-R`` history search, or cycle to the next match."""
+        if not self.visible:
+            return
+        if self._about_open:
+            self.hideAbout_(None)
+        if self._history_search.active:
+            if self._history_search.matches:
+                self._history_search.cycle_next()
+                self._sync_history_search_selection()
+            return
+        draft = str(self.field.stringValue()) if self.field is not None else ""
+        self._hide_completions()
+        seq, needs_async = self._history_search.start(
+            self._history.lines,
+            draft=draft,
+        )
+        logger.info("history search start (seed=%r)", draft)
+        if needs_async:
+            self._apply_history_search_columns(True)
+            self._set_status(HISTORY_SEARCH_STATUS)
+            self._submit_history_search(seq, draft)
+            return
+        self._render_history_search()
 
     def tableView_objectValueForTableColumn_row_(self, _table, column, row: int):
         if row < 0 or row >= len(self._completion_rows):
@@ -607,6 +669,27 @@ class SpottyBunnyController(NSObject):
         """Reinstall the event tap after sleep/wake."""
         logger.info("system wake; reinstalling event tap")
         _reinstall_event_tap(self, count_failure=False)
+
+    def _accept_history_search(self, *, submit: bool) -> None:
+        selected = self._history_search.accept()
+        if selected is None:
+            return
+        self._apply_history_search_columns(False)
+        self._hide_completions()
+        self._set_status("")
+        self._set_field_text(selected)
+        if submit:
+            self._submit_query()
+
+    def _apply_history_search_columns(self, active: bool) -> None:
+        if self.table is None:
+            return
+        key_col = self.table.tableColumnWithIdentifier_("key")
+        meta_col = self.table.tableColumnWithIdentifier_("meta")
+        if key_col is not None:
+            key_col.setWidth_(TABLE_SEARCH_WIDTH if active else TABLE_KEY_WIDTH)
+        if meta_col is not None:
+            meta_col.setHidden_(active)
 
     def _apply_line_navigation(self, text_view, selector: str) -> None:
         """Move or extend the caret for Home/End (and Cocoa document aliases)."""
@@ -783,10 +866,10 @@ class SpottyBunnyController(NSObject):
         table = NSTableView.alloc().init()
         key_col = NSTableColumn.alloc().initWithIdentifier_("key")
         key_col.setTitle_("Shortcut")
-        key_col.setWidth_(160.0)
+        key_col.setWidth_(TABLE_KEY_WIDTH)
         meta_col = NSTableColumn.alloc().initWithIdentifier_("meta")
         meta_col.setTitle_("Description")
-        meta_col.setWidth_(400.0)
+        meta_col.setWidth_(TABLE_META_WIDTH)
         table.addTableColumn_(key_col)
         table.addTableColumn_(meta_col)
         table.setDataSource_(self)
@@ -874,6 +957,75 @@ class SpottyBunnyController(NSObject):
             self._set_status(gh_install_guidance())
 
         _run_on_main(apply)
+
+    def _cancel_history_search(self) -> None:
+        draft = self._history_search.cancel()
+        self._apply_history_search_columns(False)
+        self._hide_completions()
+        self._set_status("")
+        self._set_field_text(draft)
+
+    def _exit_history_search(self) -> None:
+        if not self._history_search.active:
+            return
+        self._history_search.reset()
+        self._apply_history_search_columns(False)
+
+    def _history_search_ready(self, result: object, *, seq: int, query: str) -> None:
+        def apply() -> None:
+            if not self.visible:
+                return
+            if isinstance(result, Exception):
+                logger.warning("history search failed: %s", result)
+                return
+            if isinstance(result, list) and self._history_search.apply_results(
+                seq, query, result
+            ):
+                self._render_history_search()
+
+        _run_on_main(apply)
+
+    def _move_history_search(self, selector: str) -> None:
+        if not self._history_search.matches:
+            return
+        self._history_search.move(selector)
+        self._sync_history_search_selection()
+
+    def _on_history_search_text_changed(self, text: str) -> None:
+        seq, needs_async = self._history_search.update_query(text)
+        if needs_async:
+            self._submit_history_search(seq, text)
+            return
+        self._render_history_search()
+
+    def _render_history_search(self) -> None:
+        rows = self._history_search.rows()
+        self._completion_rows = rows
+        self._completion_prefix = self._history_search.query
+        self._apply_history_search_columns(True)
+        if self.table is not None:
+            self.table.reloadData()
+        self._set_status(self._history_search.status_text())
+        self._set_table_visible(bool(rows))
+        if rows:
+            self._sync_history_search_selection()
+
+    def _submit_history_search(self, seq: int, query: str) -> None:
+        candidates = self._history_search.candidates
+        self._io.submit(
+            lambda: filter_candidates(candidates, query),
+            lambda result: self._history_search_ready(result, seq=seq, query=query),
+        )
+
+    def _sync_history_search_selection(self) -> None:
+        if self.table is None or not self._history_search.matches:
+            return
+        idx = self._history_search.selected_index
+        self.table.selectRowIndexes_byExtendingSelection_(
+            NSIndexSet.indexSetWithIndex_(idx),
+            False,
+        )
+        self.table.scrollRowToVisible_(idx)
 
     def _hide_about_panel(self) -> None:
         if self._about_panel is not None:
@@ -1416,22 +1568,34 @@ class SpottyBunnyPanel(NSPanel):
         if int(event.keyCode()) == ESCAPE_KEYCODE:
             self.cancelOperation_(self)
             return
+        if _dispatch_history_search_key_equivalent(event, self.delegate()):
+            return
         if int(event.keyCode()) == TAB_KEYCODE:
             delegate = self.delegate()
             if delegate is not None:
-                delegate.completeWithTab_(self)
+                history_search = getattr(delegate, "_history_search", None)
+                if history_search is not None and history_search.active:
+                    delegate._accept_history_search(submit=False)
+                else:
+                    delegate.completeWithTab_(self)
             return
         if int(event.keyCode()) in {PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE}:
             delegate = self.delegate()
             selector = page_selector_for_keycode(int(event.keyCode()))
-            if (
-                delegate is not None
-                and selector is not None
-                and getattr(delegate, "_completion_table_visible", lambda: False)()
-                and getattr(delegate, "_completion_rows", None)
-            ):
-                delegate._move_completion(selector)
-                return
+            if delegate is not None and selector is not None:
+                history_search = getattr(delegate, "_history_search", None)
+                if (
+                    history_search is not None
+                    and history_search.active
+                    and history_search.matches
+                ):
+                    delegate._move_history_search(selector)
+                    return
+                if getattr(
+                    delegate, "_completion_table_visible", lambda: False
+                )() and getattr(delegate, "_completion_rows", None):
+                    delegate._move_completion(selector)
+                    return
         objc.super(SpottyBunnyPanel, self).keyDown_(event)
 
     def keyUp_(self, event) -> None:
@@ -1446,6 +1610,8 @@ class SpottyBunnyPanel(NSPanel):
         if int(event.keyCode()) == ESCAPE_KEYCODE:
             self.cancelOperation_(self)
             return True
+        if _dispatch_history_search_key_equivalent(event, self.delegate()):
+            return True
         if _dispatch_edit_key_equivalent(event):
             return True
         return bool(objc.super(SpottyBunnyPanel, self).performKeyEquivalent_(event))
@@ -1455,6 +1621,10 @@ class SpottyBunnySearchField(NSTextField):
     """Search field that keeps Cut/Copy/Paste working without an Edit menu bar."""
 
     def performKeyEquivalent_(self, event) -> bool:
+        window = self.window()
+        delegate = window.delegate() if window is not None else self.delegate()
+        if _dispatch_history_search_key_equivalent(event, delegate):
+            return True
         if _dispatch_edit_key_equivalent(event):
             return True
         return bool(
@@ -1776,6 +1946,26 @@ def _dispatch_edit_key_equivalent(event) -> bool:
     if action is None:
         return False
     return bool(NSApp.sendAction_to_from_(action, None, None))
+
+
+def _dispatch_history_search_key_equivalent(event, delegate) -> bool:
+    """Trigger ``startHistorySearch:`` on Ctrl-R while the overlay is focused."""
+    if delegate is None:
+        return False
+    flags = int(event.modifierFlags()) & int(
+        NSEventModifierFlagDeviceIndependentFlagsMask
+    )
+    characters = event.charactersIgnoringModifiers() or ""
+    if not is_history_search_key(
+        str(characters),
+        command=bool(flags & int(NSEventModifierFlagCommand)),
+        control=bool(flags & int(NSEventModifierFlagControl)),
+        option=bool(flags & int(NSEventModifierFlagOption)),
+        shift=bool(flags & int(NSEventModifierFlagShift)),
+    ):
+        return False
+    delegate.startHistorySearch_(None)
+    return True
 
 
 def _event_mask() -> int:

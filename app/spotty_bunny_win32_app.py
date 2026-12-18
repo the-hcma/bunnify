@@ -46,6 +46,7 @@ from app.spotty_bunny_complete import (
     completion_still_current,
     completion_table_should_show,
     completions_for,
+    is_completion_navigation_selector,
     make_spotty_completer,
     should_auto_insert_completion,
 )
@@ -81,6 +82,12 @@ from app.spotty_bunny_resolve import (
     open_resolved,
     resolve_still_current,
 )
+from app.spotty_bunny_search import (
+    HISTORY_SEARCH_STATUS,
+    HistorySearchSession,
+    SearchMatcher,
+    filter_candidates,
+)
 from app.spotty_bunny_status import SHORTCUTS_LOAD_FAILED, format_spotty_bunny_status
 from app.spotty_bunny_tap_health import (
     TAP_HEALTH_CHECK_INTERVAL_S,
@@ -105,6 +112,7 @@ WM_APP_TOGGLE = WM_APP + 1
 WM_APP_RESOLVE_READY = WM_APP + 2
 WM_APP_COMPLETIONS_READY = WM_APP + 3
 WM_APP_TRAY = WM_APP + 4
+WM_APP_HISTORY_SEARCH_READY = WM_APP + 5
 
 TIMER_ID_HEALTH = 1
 TIMER_ID_UPDATE = 2
@@ -146,6 +154,7 @@ VK_PRIOR = 0x21  # Page Up
 VK_NEXT = 0x22  # Page Down
 VK_UP = 0x26
 VK_DOWN = 0x28
+VK_R = 0x52
 
 _VK_SELECTORS: dict[int, str] = {
     VK_TAB: "insertTab:",
@@ -236,6 +245,8 @@ class SpottyBunnyWin32Controller:
         self._resolving = False
         self._chord = ChordTracker()
         self._history = HistoryNavigator(load_history_lines())
+        self._history_search = HistorySearchSession()
+        self._history_matcher: SearchMatcher = filter_candidates
         self._completer: object | None = None
         self._shortcuts_load_failed = False
         self._base_url = ""
@@ -252,6 +263,7 @@ class SpottyBunnyWin32Controller:
         self._completion_seq = 0
         self._pending_resolves: dict[int, object] = {}
         self._pending_completions: dict[int, object] = {}
+        self._pending_history_searches: dict[int, tuple[str, object]] = {}
         self._update_status = read_cached_update_status()
         self._outdated = bool(badge_should_show(self._update_status, self_stale=False))
         self._update_check_pending = False
@@ -285,6 +297,7 @@ class SpottyBunnyWin32Controller:
         # stale field would silently resubmit or get concatenated onto the
         # next typed query.
         self._history = HistoryNavigator(load_history_lines())
+        self._history_search.reset()
         self._shortcuts_load_failed = False
         self._load_completer_async()
         self.visible = True
@@ -297,6 +310,7 @@ class SpottyBunnyWin32Controller:
         self._resolve_seq += 1
         self._completion_seq += 1
         self._resolving = False
+        self._history_search.reset()
         self._hide_completions()
         if self.about_open:
             self.hide_about()
@@ -315,6 +329,9 @@ class SpottyBunnyWin32Controller:
             return
         if self.about_open:
             self.hide_about()
+            return
+        if self._history_search.active:
+            self._cancel_history_search()
             return
         self.hide()
 
@@ -360,8 +377,26 @@ class SpottyBunnyWin32Controller:
 
     # -- key handling --------------------------------------------------------
 
-    def handle_edit_keydown(self, vk_code: int) -> bool:
+    def handle_edit_keydown(self, vk_code: int, *, control: bool = False) -> bool:
         """Return True when *vk_code* was handled (consumed) here."""
+        if control and vk_code == VK_R:
+            self.start_history_search()
+            return True
+        if self._history_search.active:
+            if vk_code == VK_RETURN:
+                self._accept_history_search(submit=True)
+                return True
+            if vk_code == VK_ESCAPE:
+                self.dismiss_with_escape()
+                return True
+            if vk_code == VK_TAB:
+                self._accept_history_search(submit=False)
+                return True
+            selector = _selector_for_vk(vk_code)
+            if selector is not None and is_completion_navigation_selector(selector):
+                self._move_history_search(selector)
+                return True
+            return False
         if vk_code == VK_RETURN:
             self._submit_query()
             return True
@@ -477,6 +512,13 @@ class SpottyBunnyWin32Controller:
         if index < 0 or index >= len(self._completion_rows):
             self.focus_field()
             return
+        if self._history_search.active:
+            if index < len(self._history_search.matches):
+                self._history_search.selected_index = index
+                self._completion_index = index
+                self.set_completion_index(index)
+            self.focus_field()
+            return
         self._completion_index = index
         self.set_completion_index(index)
         if not completion_browse_all(self._completion_prefix):
@@ -497,6 +539,9 @@ class SpottyBunnyWin32Controller:
         """
         if self._applying_completion:
             return
+        if self._history_search.active:
+            self._on_history_search_text_changed(self.get_field_text())
+            return
         self.set_status_text("")
         if not self._completion_rows:
             return
@@ -512,6 +557,99 @@ class SpottyBunnyWin32Controller:
         self._completion_rows = []
         self._completion_visible = False
         self.set_completion_rows([])
+
+    # -- history search (Ctrl-R) ---------------------------------------------
+
+    def start_history_search(self) -> None:
+        """Enter ``Ctrl-R`` history search, or cycle to the next match."""
+        if not self.visible:
+            return
+        if self.about_open:
+            self.hide_about()
+        if self._history_search.active:
+            if self._history_search.matches:
+                self._history_search.cycle_next()
+                self._completion_index = self._history_search.selected_index
+                self.set_completion_index(self._completion_index)
+            return
+        draft = self.get_field_text()
+        self._hide_completions()
+        seq, needs_async = self._history_search.start(
+            self._history.lines,
+            draft=draft,
+        )
+        if needs_async:
+            self.set_status_text(HISTORY_SEARCH_STATUS)
+            self._submit_history_search(seq, draft)
+            return
+        self._render_history_search()
+
+    def handle_history_search_ready(self, seq: int) -> None:
+        payload = self._pending_history_searches.pop(seq, None)
+        if payload is None or not self.visible:
+            return
+        query, result = payload
+        if isinstance(result, BaseException):
+            logger.warning("history search failed: %s", result)
+            return
+        if isinstance(result, list) and self._history_search.apply_results(
+            seq, query, result
+        ):
+            self._render_history_search()
+
+    def _accept_history_search(self, *, submit: bool) -> None:
+        selected = self._history_search.accept()
+        if selected is None:
+            return
+        self._hide_completions()
+        self.set_status_text("")
+        self._apply_field_text_from_completion(selected)
+        if submit:
+            self._submit_query()
+
+    def _cancel_history_search(self) -> None:
+        draft = self._history_search.cancel()
+        self._hide_completions()
+        self.set_status_text("")
+        self._apply_field_text_from_completion(draft)
+
+    def _move_history_search(self, selector: str) -> None:
+        if not self._history_search.matches:
+            return
+        self._history_search.move(selector)
+        self._completion_index = self._history_search.selected_index
+        self.set_completion_index(self._completion_index)
+
+    def _on_history_search_text_changed(self, text: str) -> None:
+        seq, needs_async = self._history_search.update_query(text)
+        if needs_async:
+            self._submit_history_search(seq, text)
+            return
+        self._render_history_search()
+
+    def _render_history_search(self) -> None:
+        rows = self._history_search.rows()
+        self._completion_rows = rows
+        self._completion_prefix = self._history_search.query
+        self._completion_index = self._history_search.selected_index
+        self._completion_visible = bool(rows)
+        self.set_status_text(self._history_search.status_text())
+        self.set_completion_rows(rows)
+        if rows:
+            self.set_completion_index(self._completion_index)
+
+    def _submit_history_search(self, seq: int, query: str) -> None:
+        candidates = self._history_search.candidates
+        matcher = self._history_matcher
+
+        def work() -> list[str]:
+            return matcher(candidates, query)
+
+        def on_done(result: object) -> None:
+            self._pending_history_searches[seq] = (query, result)
+            self.post_app_message(WM_APP_HISTORY_SEARCH_READY, seq, 0)
+
+        self._io.submit(work, on_done)
 
     # -- resolve/submit --------------------------------------------------------
 
@@ -814,6 +952,8 @@ class SpottyBunnyWin32Controller:
             self.handle_resolve_ready(wparam)
         elif message == WM_APP_COMPLETIONS_READY:
             self.handle_completions_ready(wparam)
+        elif message == WM_APP_HISTORY_SEARCH_READY:
+            self.handle_history_search_ready(wparam)
 
     def _default_set_field_text(self, text: str) -> None:
         self._field_text = text
@@ -1198,8 +1338,19 @@ def _create_overlay_window(
 
     controller.set_window_visible = _set_window_visible
     controller.focus_field = lambda: win32gui.SetFocus(edit_hwnd)
+
+    def _is_control_down() -> bool:
+        import win32api  # pyright: ignore[reportMissingModuleSource]
+
+        return bool(win32api.GetKeyState(win32con.VK_CONTROL) & 0x8000)
+
     _subclass_edit_control(
-        edit_hwnd, controller, font=field_font, win32gui=win32gui, win32con=win32con
+        edit_hwnd,
+        controller,
+        font=field_font,
+        is_control_down=_is_control_down,
+        win32gui=win32gui,
+        win32con=win32con,
     )
     return hwnd
 
@@ -1277,6 +1428,7 @@ def _subclass_edit_control(
     controller: SpottyBunnyWin32Controller,
     *,
     font: int | None = None,
+    is_control_down: Callable[[], bool] | None = None,
     win32gui,
     win32con,
 ) -> None:
@@ -1287,8 +1439,10 @@ def _subclass_edit_control(
     original: dict[str, object] = {}
 
     def _wndproc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-        if msg == win32con.WM_KEYDOWN and controller.handle_edit_keydown(wparam):
-            return 0
+        if msg == win32con.WM_KEYDOWN:
+            control = is_control_down() if is_control_down is not None else False
+            if controller.handle_edit_keydown(wparam, control=control):
+                return 0
         result = win32gui.CallWindowProc(original["proc"], hwnd, msg, wparam, lparam)
         if font is not None and msg == win32con.WM_PAINT:
             _draw_placeholder(hwnd, font, win32con=win32con, win32gui=win32gui)
@@ -1340,7 +1494,12 @@ def _make_overlay_wndproc(
                 win32gui.SetBkMode(wparam, win32con.TRANSPARENT)
                 win32gui.SetTextColor(wparam, _rgb(*STATUS_RGB))
                 return theme.fill_brush
-        if msg in (WM_APP_TOGGLE, WM_APP_RESOLVE_READY, WM_APP_COMPLETIONS_READY):
+        if msg in (
+            WM_APP_TOGGLE,
+            WM_APP_RESOLVE_READY,
+            WM_APP_COMPLETIONS_READY,
+            WM_APP_HISTORY_SEARCH_READY,
+        ):
             controller.handle_app_message(msg, wparam, lparam)
             return 0
         if msg == WM_APP_TRAY:
