@@ -409,11 +409,32 @@ class Win32HistorySearchTests(SimpleTestCase):
         controller.handle_field_changed()
 
         # Run the newer query first, then the stale one.
+        self.assertIsNone(controller._history_search.accept())
         io.run_index(1)
         self.assertEqual(state["rows"], [])
         self.assertEqual(state["status"], HISTORY_SEARCH_NO_MATCH_STATUS)
         io.run_index(0)
         self.assertEqual(state["rows"], [])
+
+    def test_pending_completion_cannot_overwrite_history_search(self) -> None:
+        from app.spotty_bunny_complete import CompletionRow
+
+        io = _ManualIo()
+        controller, state = self._make_controller(["az", "gh"], io=io)
+        controller._completer = MagicMock()
+        controller.set_field_text("g")
+        with patch(
+            "app.spotty_bunny_win32_app.completions_for",
+            return_value=[CompletionRow(insert="gmail", meta="", start_position=-1)],
+        ):
+            controller.handle_edit_keydown(VK_TAB)
+            self.assertTrue(controller.handle_edit_keydown(VK_R, control=True))
+            # History search finishes (1), then the earlier Tab completion lands (0).
+            io.run_index(1)
+            self.assertEqual(state["rows"], ["gh"])
+            io.run_index(0)
+        self.assertEqual(state["rows"], ["gh"])
+        self.assertTrue(controller._history_search.active)
 
     def test_listbox_click_selects_without_overwriting_query(self) -> None:
         controller, state = self._make_controller(["az", "gh"])

@@ -943,7 +943,7 @@ class SpottyBunnyController(NSObject):
                 seq=self._completion_seq,
             ):
                 return
-            if not self.visible:
+            if not self.visible or self._history_search.active:
                 return
             if isinstance(result, Exception):
                 logger.warning("completion failed: %s", result)

@@ -136,6 +136,8 @@ class HistorySearchSession:
             self.matches = list(self.candidates)
             self.selected_index = 0
             return (self.seq, False)
+        self.matches = []
+        self.selected_index = 0
         return (self.seq, True)
 
 

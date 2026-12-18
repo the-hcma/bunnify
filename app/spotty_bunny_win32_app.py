@@ -459,7 +459,7 @@ class SpottyBunnyWin32Controller:
 
     def handle_completions_ready(self, seq: int) -> None:
         result = self._pending_completions.pop(seq, None)
-        if isinstance(result, BaseException):
+        if isinstance(result, BaseException) or self._history_search.active:
             return
         if not completion_still_current(
             expected_seq=self._completion_seq,
@@ -561,6 +561,7 @@ class SpottyBunnyWin32Controller:
         self._hide_completions()
 
     def _hide_completions(self) -> None:
+        self._completion_seq += 1
         self._completion_rows = []
         self._completion_visible = False
         self.set_completion_rows([])
