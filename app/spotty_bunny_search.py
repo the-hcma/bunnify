@@ -242,7 +242,7 @@ def filter_with_fzf(
     }
     try:
         completed = subprocess.run(  # noqa: S603  # nosec B603 - fixed args, no shell
-            [binary, "--read0", "--print0", "--filter", query],
+            [binary, "--read0", "--print0", "--tiebreak=index", "--filter", query],
             input="\0".join(sanitized) + "\0",
             capture_output=True,
             encoding="utf-8",

@@ -580,6 +580,14 @@ class SpottyBunnyController(NSObject):
             return
         self._render_history_search()
 
+    def tableViewSelectionDidChange_(self, _notification) -> None:
+        """Keep history-search selection in sync when a row is clicked."""
+        if not self._history_search.active or self.table is None:
+            return
+        idx = int(self.table.selectedRow())
+        if 0 <= idx < len(self._history_search.matches):
+            self._history_search.selected_index = idx
+
     def tableView_objectValueForTableColumn_row_(self, _table, column, row: int):
         if row < 0 or row >= len(self._completion_rows):
             return ""

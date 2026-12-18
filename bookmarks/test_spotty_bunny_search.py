@@ -181,7 +181,14 @@ class FilterWithFzfTests(SimpleTestCase):
             )
         self.assertEqual(result, ["pr bunnify", "gh"])
         run.assert_called_once_with(
-            ["/usr/bin/fzf", "--read0", "--print0", "--filter", "b"],
+            [
+                "/usr/bin/fzf",
+                "--read0",
+                "--print0",
+                "--tiebreak=index",
+                "--filter",
+                "b",
+            ],
             input="gh\0prbunnify\0az\0",
             capture_output=True,
             encoding="utf-8",
@@ -443,6 +450,22 @@ class Win32HistorySearchTests(SimpleTestCase):
         wndproc = win32gui.SetWindowLong.call_args.args[2]
         self.assertEqual(wndproc(1, win32con.WM_KEYDOWN, VK_R, 0), 0)
         controller.handle_edit_keydown.assert_called_once_with(VK_R, control=True)
+
+    def test_macos_table_selection_change_updates_history_index(self) -> None:
+        try:
+            from app.spotty_bunny_app import SpottyBunnyController
+        except ImportError:
+            self.skipTest("AppKit not available")
+        controller = MagicMock()
+        controller._history_search = HistorySearchSession()
+        controller._history_search.start(["az", "gh", "pr"], draft="")
+        controller.table = MagicMock()
+        controller.table.selectedRow.return_value = 2
+        SpottyBunnyController.pyobjc_instanceMethods.tableViewSelectionDidChange_(
+            controller, None
+        )
+        self.assertEqual(controller._history_search.selected_index, 2)
+        self.assertEqual(controller._history_search.selected(), "az")
 
     def test_win32_bare_control_down(self) -> None:
         win32con = MagicMock(VK_CONTROL=0x11, VK_MENU=0x12, VK_SHIFT=0x10)
