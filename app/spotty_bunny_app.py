@@ -572,7 +572,7 @@ class SpottyBunnyController(NSObject):
             self._history.lines,
             draft=draft,
         )
-        logger.info("history search start (seed=%r)", draft)
+        logger.info("history search start (seeded=%s)", bool(draft))
         if needs_async:
             self._apply_history_search_columns(True)
             self._set_status(HISTORY_SEARCH_STATUS)
@@ -917,14 +917,16 @@ class SpottyBunnyController(NSObject):
             if isinstance(result, Exception):
                 logger.warning("could not load shortcuts: %s", result)
                 self._shortcuts_load_failed = True
-                self._set_status(format_spotty_bunny_status(result))
+                if not self._history_search.active:
+                    self._set_status(format_spotty_bunny_status(result))
                 return
             completer, base_url, entries = result  # type: ignore[misc]
             self._completer = completer
             self._base_url = base_url
             self._entries = entries
             self._shortcuts_load_failed = False
-            self._set_status("")
+            if not self._history_search.active:
+                self._set_status("")
             logger.info("shortcut completer ready")
             self._maybe_offer_gh_install()
 
@@ -1262,8 +1264,9 @@ class SpottyBunnyController(NSObject):
             self._resolving = False
             if isinstance(result, Exception):
                 logger.warning("resolve failed: %s", result)
-                self._hide_completions()
-                self._set_status(format_spotty_bunny_status(result))
+                if not self._history_search.active:
+                    self._hide_completions()
+                    self._set_status(format_spotty_bunny_status(result))
                 return
             logger.info("opened %s", result)
             self.hide()

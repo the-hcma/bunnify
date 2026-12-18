@@ -236,7 +236,15 @@ def filter_with_fzf(
     binary = fzf_bin if fzf_bin is not None else shutil.which("fzf")
     if not binary:
         return None
-    sanitized = [item.replace("\0", "") for item in candidates]
+    sanitized_to_original: dict[str, str] = {}
+    sanitized: list[str] = []
+    for item in candidates:
+        cleaned = item.replace("\0", "")
+        if cleaned and cleaned not in sanitized_to_original:
+            sanitized_to_original[cleaned] = item
+            sanitized.append(cleaned)
+    if not sanitized:
+        return []
     env = {
         key: value
         for key, value in os.environ.items()
@@ -256,7 +264,14 @@ def filter_with_fzf(
     except OSError, subprocess.TimeoutExpired, UnicodeError:
         return None
     if completed.returncode == 0:
-        return [item for item in completed.stdout.split("\0") if item]
+        seen: set[str] = set()
+        matched: list[str] = []
+        for item in completed.stdout.split("\0"):
+            original = sanitized_to_original.get(item)
+            if original is not None and original not in seen:
+                seen.add(original)
+                matched.append(original)
+        return matched
     if completed.returncode == 1:
         return []
     return None
@@ -271,10 +286,21 @@ def _is_word_boundary(text: str, index: int) -> bool:
 
 def _score_token(lower_text: str, token: str) -> tuple[int, int, int, int] | None:
     """Return ``(tier, boundary_penalty, span, start_pos)`` or ``None``."""
-    pos = lower_text.find(token)
-    if pos >= 0:
+    best_sub: tuple[int, int] | None = None
+    start = 0
+    while True:
+        pos = lower_text.find(token, start)
+        if pos < 0:
+            break
         boundary = 0 if _is_word_boundary(lower_text, pos) else 1
-        return (0, boundary, len(token), pos)
+        candidate = (boundary, pos)
+        if best_sub is None or candidate < best_sub:
+            best_sub = candidate
+        if boundary == 0:
+            break
+        start = pos + 1
+    if best_sub is not None:
+        return (0, best_sub[0], len(token), best_sub[1])
     first = -1
     cursor = 0
     for ch in token:

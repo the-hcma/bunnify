@@ -60,6 +60,19 @@ class MacOSHistorySearchTests(SimpleTestCase):
             self.skipTest("AppKit not available")
         return SpottyBunnyController
 
+    def test_completer_loaded_and_resolve_error_preserve_history_search(self) -> None:
+        cls = self._controller_cls()
+        controller = MagicMock()
+        controller._history_search = HistorySearchSession()
+        controller._history_search.start(["gh"], draft="")
+        controller._resolve_seq = 1
+        with patch("app.spotty_bunny_app._run_on_main", side_effect=lambda fn: fn()):
+            cls._completer_loaded(controller, (MagicMock(), "http://x", []))
+            cls._completer_loaded(controller, RuntimeError("boom"))
+            cls._resolve_ready(controller, RuntimeError("nope"), seq=1)
+        controller._set_status.assert_not_called()
+        controller._hide_completions.assert_not_called()
+
     def test_completions_ready_ignored_during_history_search(self) -> None:
         cls = self._controller_cls()
         controller = MagicMock()
@@ -245,6 +258,18 @@ class Win32HistorySearchTests(SimpleTestCase):
             io.run_index(0)
         self.assertEqual(state["rows"], ["gh"])
         self.assertTrue(controller._history_search.active)
+
+    def test_resolve_error_preserves_active_history_search(self) -> None:
+        controller, state = self._make_controller(["az", "gh"])
+        controller.start_history_search()
+        controller._resolve_seq = 1
+        controller._resolving = True
+        controller._pending_resolves[1] = RuntimeError("nope")
+        controller.handle_resolve_ready(1)
+        self.assertFalse(controller._resolving)
+        self.assertTrue(controller._history_search.active)
+        self.assertEqual(state["rows"], ["gh", "az"])
+        self.assertEqual(state["status"], HISTORY_SEARCH_STATUS)
 
     def test_subclass_edit_control_forwards_control_modifier(self) -> None:
         win32gui = MagicMock()

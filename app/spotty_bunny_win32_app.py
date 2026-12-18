@@ -710,8 +710,9 @@ class SpottyBunnyWin32Controller:
         self._resolving = False
         if isinstance(result, BaseException):
             logger.warning("resolve failed: %s", result)
-            self._hide_completions()
-            self.set_status_text(format_spotty_bunny_status(result))
+            if not self._history_search.active:
+                self._hide_completions()
+                self.set_status_text(format_spotty_bunny_status(result))
             return
         logger.info("opened %s", result)
         self.hide()

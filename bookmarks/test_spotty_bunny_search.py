@@ -69,6 +69,16 @@ class FilterWithBuiltinTests(SimpleTestCase):
         items = ["foobar", "foo bar"]
         self.assertEqual(filter_with_builtin(items, "bar"), ["foo bar", "foobar"])
 
+    def test_later_word_boundary_substring_outranks_earlier_mid_word(self) -> None:
+        self.assertEqual(
+            filter_with_builtin(["xbar", "xxxxbar bar"], "bar"),
+            ["xxxxbar bar", "xbar"],
+        )
+        self.assertEqual(
+            filter_with_builtin(["xxxxxxxx bar", "xxbar bar"], "bar"),
+            ["xxbar bar", "xxxxxxxx bar"],
+        )
+
 
 class FilterWithFzfTests(SimpleTestCase):
     def test_empty_inputs_skip_subprocess(self) -> None:
@@ -123,7 +133,7 @@ class FilterWithFzfTests(SimpleTestCase):
 
     def test_success_parses_nul_delimited_output(self) -> None:
         completed = subprocess.CompletedProcess(
-            args=[], returncode=0, stdout="pr bunnify\0gh\0", stderr=""
+            args=[], returncode=0, stdout="prbunnify\0gh\0injected\0gh\0", stderr=""
         )
         with (
             patch.dict(
@@ -142,7 +152,7 @@ class FilterWithFzfTests(SimpleTestCase):
             result = filter_with_fzf(
                 ["gh", "pr\0bunnify", "az"], "b", fzf_bin="/usr/bin/fzf", timeout_s=0.5
             )
-        self.assertEqual(result, ["pr bunnify", "gh"])
+        self.assertEqual(result, ["pr\0bunnify", "gh"])
         run.assert_called_once_with(
             [
                 "/usr/bin/fzf",
