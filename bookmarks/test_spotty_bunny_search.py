@@ -69,6 +69,12 @@ class FilterWithBuiltinTests(SimpleTestCase):
         items = ["foobar", "foo bar"]
         self.assertEqual(filter_with_builtin(items, "bar"), ["foo bar", "foobar"])
 
+    def test_later_word_boundary_subsequence_outranks_earlier_mid_word(self) -> None:
+        self.assertEqual(
+            filter_with_builtin(["xbxx b-n", "b--n"], "bn"),
+            ["xbxx b-n", "b--n"],
+        )
+
     def test_later_word_boundary_substring_outranks_earlier_mid_word(self) -> None:
         self.assertEqual(
             filter_with_builtin(["xbar", "xxxxbar bar"], "bar"),

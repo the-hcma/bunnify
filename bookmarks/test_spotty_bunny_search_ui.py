@@ -72,6 +72,7 @@ class MacOSHistorySearchTests(SimpleTestCase):
             cls._resolve_ready(controller, RuntimeError("nope"), seq=1)
         controller._set_status.assert_not_called()
         controller._hide_completions.assert_not_called()
+        controller._maybe_offer_gh_install.assert_not_called()
 
     def test_completions_ready_ignored_during_history_search(self) -> None:
         cls = self._controller_cls()
@@ -153,8 +154,12 @@ class Win32HistorySearchTests(SimpleTestCase):
         self.assertFalse(controller._history_search.active)
         self.assertEqual(state["rows"], [])
 
-    def test_ctrl_r_ignored_when_hidden(self) -> None:
+    def test_ctrl_r_ignored_when_hidden_or_resolving(self) -> None:
         controller, state = self._make_controller(["az"])
+        controller._resolving = True
+        controller.start_history_search()
+        self.assertFalse(controller._history_search.active)
+        controller._resolving = False
         controller.hide()
         controller.start_history_search()
         self.assertFalse(controller._history_search.active)

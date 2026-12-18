@@ -301,14 +301,28 @@ def _score_token(lower_text: str, token: str) -> tuple[int, int, int, int] | Non
         start = pos + 1
     if best_sub is not None:
         return (0, best_sub[0], len(token), best_sub[1])
-    first = -1
-    cursor = 0
-    for ch in token:
-        found = lower_text.find(ch, cursor)
-        if found < 0:
-            return None
+    best_seq: tuple[int, int, int] | None = None
+    first_char = token[0]
+    rest = token[1:]
+    search_from = 0
+    while True:
+        first = lower_text.find(first_char, search_from)
         if first < 0:
-            first = found
-        cursor = found + 1
-    boundary = 0 if _is_word_boundary(lower_text, first) else 1
-    return (1, boundary, cursor - first, first)
+            break
+        cursor = first + 1
+        for ch in rest:
+            found = lower_text.find(ch, cursor)
+            if found < 0:
+                cursor = -1
+                break
+            cursor = found + 1
+        if cursor < 0:
+            break
+        boundary = 0 if _is_word_boundary(lower_text, first) else 1
+        candidate = (boundary, cursor - first, first)
+        if best_seq is None or candidate < best_seq:
+            best_seq = candidate
+        search_from = first + 1
+    if best_seq is None:
+        return None
+    return (1, best_seq[0], best_seq[1], best_seq[2])

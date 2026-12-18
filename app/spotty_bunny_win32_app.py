@@ -570,7 +570,7 @@ class SpottyBunnyWin32Controller:
 
     def start_history_search(self) -> None:
         """Enter ``Ctrl-R`` history search, or cycle to the next match."""
-        if not self.visible:
+        if not self.visible or self._resolving:
             return
         if self.about_open:
             self.hide_about()

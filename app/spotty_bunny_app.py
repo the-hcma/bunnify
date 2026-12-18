@@ -557,7 +557,7 @@ class SpottyBunnyController(NSObject):
 
     def startHistorySearch_(self, _sender) -> None:
         """Enter ``Ctrl-R`` history search, or cycle to the next match."""
-        if not self.visible:
+        if not self.visible or self._resolving:
             return
         if self._about_open:
             self.hideAbout_(None)
@@ -928,7 +928,8 @@ class SpottyBunnyController(NSObject):
             if not self._history_search.active:
                 self._set_status("")
             logger.info("shortcut completer ready")
-            self._maybe_offer_gh_install()
+            if not self._history_search.active:
+                self._maybe_offer_gh_install()
 
         _run_on_main(apply)
 
