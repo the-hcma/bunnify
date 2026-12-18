@@ -69,6 +69,20 @@ def edit_command_modifiers_ok(
     return command and not control and not option
 
 
+def is_history_search_key(
+    characters: str,
+    *,
+    command: bool,
+    control: bool,
+    option: bool,
+    shift: bool = False,
+) -> bool:
+    """True for ``Ctrl-R`` (interactive history search)."""
+    if not (control and not command and not option and not shift) or not characters:
+        return False
+    return characters[:1].lower() == "r"
+
+
 def is_line_end_selector(selector: str) -> bool:
     """True when *selector* should place the caret (or selection) at line end."""
     return selector in LINE_END_SELECTORS

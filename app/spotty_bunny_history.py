@@ -31,6 +31,11 @@ class HistoryNavigator:
             return self._draft
         return self._lines[self._cursor]
 
+    @property
+    def lines(self) -> tuple[str, ...]:
+        """Loaded history lines (oldest first)."""
+        return tuple(self._lines)
+
     def up(self, current: str) -> str:
         """Older entry. Saves *current* as the draft when it is not a stored line."""
         if not self._lines:
