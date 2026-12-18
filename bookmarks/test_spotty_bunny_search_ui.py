@@ -101,6 +101,15 @@ class MacOSHistorySearchTests(SimpleTestCase):
         self.assertEqual(controller._history_search.matches, [])
         self.assertEqual(controller._history_search.selected_index, 0)
 
+    def test_start_history_search_ignored_when_resolving(self) -> None:
+        cls = self._controller_cls()
+        controller = MagicMock()
+        controller.visible = True
+        controller._resolving = True
+        controller._history_search = HistorySearchSession()
+        cls.pyobjc_instanceMethods.startHistorySearch_(controller, None)
+        self.assertFalse(controller._history_search.active)
+
     def test_table_selection_change_updates_history_index(self) -> None:
         cls = self._controller_cls()
         controller = MagicMock()
