@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
 # ci-desloppify — install pinned desloppify and run diff-scoped ratchet or full-repo quality gate.
 #
-# Local change in bunnify: the five `mapfile` calls are `while read` loops, so the script also runs on
-# macOS's stock Bash 3.2 (the other .github/ci scripts here avoid Bash 4 features); keep that when re-copying.
-#
 # Copy this file to .github/ci/desloppify in consumer repositories. The body is
-# the org-wide canonical implementation. Nothing syncs the copy yet (github-repo-lint
-# does not manage it), so re-copy it by hand after a change here.
-# Bump ci_desloppify_version by hand; scripts/lib/ci-desloppify-policy can list an eligible
-# newer PyPI release (same 9-day release-age gate as dep-updater) but no lint check calls it yet.
+# the org-wide canonical implementation. github-repo-lint compares each copy with this
+# file (SUGGEST-only) and --apply-fix queues this text in the repository's candidate PR.
+# Bump ci_desloppify_version by hand; github-repo-lint warns when the pin falls behind the newest
+# eligible PyPI release (scripts/lib/ci-desloppify-policy, same 9-day release-age gate as dep-updater).
 #
 # Environment:
 #   DESLOPPIFY_VERSION        Pin override (default: 1.0)
@@ -593,7 +590,6 @@ ci_desloppify_run_at_root() {
   local cd_head cd_base cd_fork cd_lang cd_file cd_matched
   local -a cd_langs=() cd_excludes=() cd_changed=() cd_active_langs=()
   local -a cd_head_specs=() cd_base_specs=()
-  local cd_line=''
 
   if ! command -v python3 >/dev/null 2>&1; then
     printf 'ERROR: python3 is required by ci-desloppify\n' >&2
@@ -670,17 +666,13 @@ PY
   cd_profile="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["profile"])' "$cd_cfg_json")"
   cd_min_tier="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["min_tier"])' "$cd_cfg_json")"
 
-  while IFS= read -r cd_line; do
-    cd_excludes+=("$cd_line")
-  done < <(
+  mapfile -t cd_excludes < <(
     python3 -c 'import json,sys
 for x in json.loads(sys.argv[1])["excludes"]:
     print(x)' "$cd_cfg_json"
   )
 
-  while IFS= read -r cd_line; do
-    cd_langs+=("$cd_line")
-  done < <(
+  mapfile -t cd_langs < <(
     python3 -c 'import json,sys
 langs = json.loads(sys.argv[1])["languages"]
 if langs is not None:
@@ -689,14 +681,10 @@ if langs is not None:
   )
   if (( ${#cd_langs[@]} == 0 )); then
     if [[ "$cd_head" == 'HEAD' ]]; then
-      while IFS= read -r cd_line; do
-        cd_langs+=("$cd_line")
-      done < <(ci_desloppify_detect_languages "$cd_repo_dir")
+      mapfile -t cd_langs < <(ci_desloppify_detect_languages "$cd_repo_dir")
     else
       ci_desloppify_verify_commit "$cd_repo_dir" 'head' "$cd_head"
-      while IFS= read -r cd_line; do
-        cd_langs+=("$cd_line")
-      done < <(ci_desloppify_detect_languages "$cd_repo_dir" "$cd_head")
+      mapfile -t cd_langs < <(ci_desloppify_detect_languages "$cd_repo_dir" "$cd_head")
     fi
   fi
 
@@ -728,9 +716,7 @@ if langs is not None:
     cd_changed_raw="$(ci_desloppify_collect_changed_files "$cd_repo_dir" "$cd_base" "$cd_head")" || return 1
     cd_renames_raw="$(ci_desloppify_collect_renames "$cd_repo_dir" "$cd_base" "$cd_head")" || return 1
     if [[ -n "$cd_changed_raw" ]]; then
-      while IFS= read -r cd_line; do
-        cd_changed+=("$cd_line")
-      done <<<"$cd_changed_raw"
+      mapfile -t cd_changed <<<"$cd_changed_raw"
     fi
     if (( ${#cd_changed[@]} == 0 )); then
       printf 'SKIPPED: desloppify (no changed files relative to %s)\n' "$cd_base"
