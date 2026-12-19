@@ -7,15 +7,25 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, edited]
   merge_group:
-# Cancel in-progress reruns for the same trigger only. push and pull_request must
-# not share a group: cancel-in-progress would leave CANCELLED required checks on
-# the PR commit and block merge even when pull_request CI passed. pull_request
-# actions are also split (opened/synchronize vs edited) so review-bot description
-# patches do not cancel an in-flight test run for the same commit.
+# Cancel in-progress reruns for the same trigger only. pull_request actions are
+# split (opened/synchronize vs edited) so review-bot description patches do not
+# cancel an in-flight test run for the same commit.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.event.action || github.event_name }}
   cancel-in-progress: true
 jobs:
+  signed-commits:
+    name: Signed commits
+    permissions:
+      contents: read
+      pull-requests: read
+    # Pinned image (never -latest) recognized natively by actionlint 1.7.12 without
+    # requiring a consumer .github/actionlint.yaml allowlist entry (#928).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: the-hcma/repository-helpers/actions/check-signed-commits@612748d0daee7517097fdbb5bee7b4a00643f49f
+
   guard:
     permissions:
       contents: read
@@ -120,6 +130,9 @@ jobs:
         # Later steps run uv directly: keep them on the same layout cache.
         "$layout" uv -- bash -c "printf 'UV_CACHE_DIR=%s\\n' \"\$UV_CACHE_DIR\" >> \"\$GITHUB_ENV\""
 
+    - name: Assert uv.lock matches pyproject.toml
+      run: bash .github/ci/assert-uv-lock-version
+
     - name: Install dependencies
       run: uv sync --all-groups
 
@@ -171,6 +184,9 @@ jobs:
     - name: Set up Python 3.14
       run: uv python install 3.14
 
+    - name: Assert uv.lock matches pyproject.toml
+      run: bash .github/ci/assert-uv-lock-version
+
     - name: Install dependencies (pywin32 is a platform dependency on Windows)
       run: uv sync --all-groups
 
@@ -205,6 +221,9 @@ jobs:
 
     - name: Set up Python 3.14
       run: uv python install 3.14
+
+    - name: Assert uv.lock matches pyproject.toml
+      run: bash .github/ci/assert-uv-lock-version
 
     - name: Install dependencies (PyObjC is a platform dependency on macOS)
       run: uv sync --all-groups

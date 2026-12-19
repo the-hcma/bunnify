@@ -11,7 +11,12 @@ targets=(
   scripts/bunnify-server
   test_integration
   test_packaging
+  .github/ci/assert-uv-lock-version
   .github/ci/desloppify
+  .github/ci/python-static
+  .github/ci/secret-scan
+  .github/ci/setup-python
+  .github/ci/shellcheck
 )
 
 if [ -d scripts ]; then
