@@ -132,6 +132,9 @@ jobs:
         # Later steps run uv directly: keep them on the same layout cache.
         "$layout" uv -- bash -c "printf 'UV_CACHE_DIR=%s\\n' \"\$UV_CACHE_DIR\" >> \"\$GITHUB_ENV\""
 
+    - name: Assert uv.lock matches pyproject.toml
+      run: bash .github/ci/assert-uv-lock-version
+
     - name: Install dependencies
       run: uv sync --all-groups
 
@@ -183,6 +186,9 @@ jobs:
     - name: Set up Python 3.14
       run: uv python install 3.14
 
+    - name: Assert uv.lock matches pyproject.toml
+      run: bash .github/ci/assert-uv-lock-version
+
     - name: Install dependencies (pywin32 is a platform dependency on Windows)
       run: uv sync --all-groups
 
@@ -217,6 +223,9 @@ jobs:
 
     - name: Set up Python 3.14
       run: uv python install 3.14
+
+    - name: Assert uv.lock matches pyproject.toml
+      run: bash .github/ci/assert-uv-lock-version
 
     - name: Install dependencies (PyObjC is a platform dependency on macOS)
       run: uv sync --all-groups
