@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import stat
 import sys
@@ -10,22 +11,38 @@ from unittest import skipUnless
 
 from django.test import SimpleTestCase
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = REPO_ROOT / ".github" / "ci" / "assert-uv-lock-version"
-_BASH = shutil.which("bash")
-_PYTHON = sys.executable
+
+def _write_atomic(path: Path, body: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(body)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
 
 
 def _executable(path: Path, body: str) -> None:
-    path.write_text(body, encoding="utf-8")
+    _write_atomic(path, body)
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-@skipUnless(sys.platform != "win32" and _BASH, "needs POSIX bash to run the CI wrapper")
+@skipUnless(
+    sys.platform != "win32" and shutil.which("bash"),
+    "needs POSIX bash to run the CI wrapper",
+)
 class AssertUvLockVersionTests(SimpleTestCase):
-    """The lock assertion fails on a version drift, a missing package, and a match."""
+    """The lock assertion passes on a match and fails on drift or a missing entry."""
 
     def _run(self, lock_body: str) -> CompletedProcess[str]:
+        script = (
+            Path(__file__).resolve().parents[1]
+            / ".github"
+            / "ci"
+            / "assert-uv-lock-version"
+        )
+        bash = shutil.which("bash")
+        assert bash is not None
         with TemporaryDirectory() as raw:
             root = Path(raw)
             stub = root / "stub"
@@ -40,25 +57,22 @@ class AssertUvLockVersionTests(SimpleTestCase):
                 "  shift\n"
                 '  while [[ $# -gt 0 && "$1" != "python" ]]; do shift; done\n'
                 "  shift\n"
-                f'  exec "{_PYTHON}" "$@"\n'
+                f'  exec "{sys.executable}" "$@"\n'
                 "fi\n"
                 'echo "unexpected uv $*" >&2\n'
                 "exit 1\n",
             )
-            (root / "pyproject.toml").write_text(
+            _write_atomic(
+                root / "pyproject.toml",
                 '[project]\nname = "bunnify"\nversion = "1.2.3"\n',
-                encoding="utf-8",
             )
-            (root / "uv.lock").write_text(lock_body, encoding="utf-8")
-            env = {
-                "PATH": f"{stub}:/usr/bin:/bin",
-                "HOME": str(root / "home"),
-            }
-            (root / "home").mkdir()
+            _write_atomic(root / "uv.lock", lock_body)
+            home = root / "home"
+            home.mkdir()
             return run(
-                [_BASH, str(SCRIPT)],
+                [bash, str(script)],
                 cwd=root,
-                env=env,
+                env={"PATH": f"{stub}:/usr/bin:/bin", "HOME": str(home)},
                 capture_output=True,
                 text=True,
                 check=False,
