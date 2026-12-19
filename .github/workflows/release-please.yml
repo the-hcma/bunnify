@@ -290,7 +290,15 @@ jobs:
           "$layout" uv -- bash -c "printf 'UV_CACHE_DIR=%s\\n' \"\$UV_CACHE_DIR\" >> \"\$GITHUB_ENV\""
 
       - name: Assert uv.lock matches pyproject.toml
-        run: bash .github/ci/assert-uv-lock-version
+        shell: bash
+        run: |
+          # A forced publish checks out the release tag. Tags cut before this
+          # script landed do not contain it, and that recovery publish must still run.
+          if [[ -f .github/ci/assert-uv-lock-version ]]; then
+            bash .github/ci/assert-uv-lock-version
+          else
+            echo "NOTE: .github/ci/assert-uv-lock-version is absent on this ref; skipping the lock assertion"
+          fi
 
       - name: Install dependencies
         run: uv sync --all-groups
