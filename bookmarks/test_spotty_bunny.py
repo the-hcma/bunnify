@@ -5296,6 +5296,49 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.assertEqual(idle.tap, "silent")
         self.assertEqual(idle.reinstall_failures, 1)
 
+    def test_failed_silent_rebuild_stays_silent_after_missing_tap_reinstall(
+        self,
+    ) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_tap_health import read_spotty_bunny_health
+
+        self.controller._tap_started_at = time.time() - 200
+        self.controller._last_tap_event_at = None
+
+        def fail_install(_controller: object) -> bool:
+            self.controller.tap = None
+            raise SpottyBunnyEventTapError("no tap")
+
+        with (
+            patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0),
+            patch.object(
+                spotty_bunny_app, "_install_event_tap", side_effect=fail_install
+            ),
+        ):
+            self._check(enabled=True)
+            failed = self._check(enabled=True)
+        self.assertEqual(failed.tap, "missing")
+        self.assertEqual(failed.reinstall_failures, 1)
+        self.assertTrue(self.controller._awaiting_tap_event)
+        self.assertIsNone(self.controller.tap)
+
+        def succeed_install(_controller: object) -> bool:
+            self.controller.tap = object()
+            return True
+
+        with patch.object(
+            spotty_bunny_app, "_install_event_tap", side_effect=succeed_install
+        ):
+            spotty_bunny_app._check_event_tap_health(self.controller)
+        restored = read_spotty_bunny_health(health_dir=self.health_dir)
+        assert restored is not None
+        self.assertEqual(restored.tap, "silent")
+        self.assertEqual(restored.reinstall_failures, 1)
+        with patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=999.0):
+            idle = self._check(enabled=True)
+        self.assertEqual(idle.tap, "silent")
+        self.assertEqual(idle.reinstall_failures, 1)
+
     def test_mouse_only_activity_does_not_heal_a_quiet_tap(self) -> None:
         from app import spotty_bunny_app
 
