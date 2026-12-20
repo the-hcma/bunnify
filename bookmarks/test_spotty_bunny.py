@@ -4898,6 +4898,10 @@ class SpottyBunnyLaunchTests(SimpleTestCase):
             '{controller.chord_keys.name.capitalize()}, "',
             run_spotty_bunny_app_body,
         )
+        self.assertIn(
+            "_publish_startup_tap_health(controller, tap_state=tap_state)",
+            run_spotty_bunny_app_body,
+        )
 
     def test_live_tap_callback_uses_resolved_chord_and_flag_masks(self) -> None:
         source = (
@@ -5441,6 +5445,35 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.assertEqual(len(writes), 1)
         self.assertEqual(first.updated_at, second.updated_at)
         self.assertEqual(first.tap, "ok")
+
+    def test_startup_health_write_clears_the_previous_process_event(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_tap_health import (
+            TAP_STATE_OK,
+            read_spotty_bunny_health,
+            write_spotty_bunny_health,
+        )
+
+        write_spotty_bunny_health(
+            health_dir=self.health_dir,
+            last_event_at=time.time() - 30,
+            records_events=True,
+            started_at=time.time() - 400,
+            tap=TAP_STATE_OK,
+        )
+        self.controller._last_tap_event_at = time.time()
+        spotty_bunny_app._publish_startup_tap_health(
+            self.controller, tap_state=TAP_STATE_OK
+        )
+        health = read_spotty_bunny_health(health_dir=self.health_dir)
+        assert health is not None
+        self.assertTrue(health.records_events)
+        self.assertIsNone(health.last_event_at)
+        self.assertAlmostEqual(
+            health.started_at, self.controller._tap_started_at, places=3
+        )
+        self.assertIsNone(self.controller._last_tap_event_at)
+        self.assertEqual(self.controller._last_tap_event_persisted_at, 0.0)
 
     def _check(self, *, enabled: bool) -> SpottyBunnyHealth:
         from app import spotty_bunny_app
@@ -6527,6 +6560,7 @@ class SpottyBunnyTapHealthTests(SimpleTestCase):
                 health_dir=health_dir,
                 last_chord_at=1000.0,
                 last_event_at=1000.5,
+                records_events=True,
                 reinstall_failures=0,
                 secure_input_at=1000.8,
                 started_at=999.0,
@@ -6538,6 +6572,7 @@ class SpottyBunnyTapHealthTests(SimpleTestCase):
             self.assertEqual(health.tap, TAP_STATE_OK)
             self.assertEqual(health.last_chord_at, 1000.0)
             self.assertEqual(health.last_event_at, 1000.5)
+            self.assertTrue(health.records_events)
             self.assertEqual(health.secure_input_at, 1000.8)
             self.assertEqual(health.started_at, 999.0)
             self.assertEqual(health.updated_at, 1001.0)
@@ -6556,6 +6591,7 @@ class SpottyBunnyTapHealthTests(SimpleTestCase):
                 health_dir=health_dir,
                 last_chord_at=1000.0,
                 last_event_at=1000.5,
+                records_events=True,
                 reinstall_failures=2,
                 secure_input_at=1000.8,
                 tap=TAP_STATE_OK,
@@ -6570,6 +6606,7 @@ class SpottyBunnyTapHealthTests(SimpleTestCase):
             assert health is not None
             self.assertEqual(health.tap, TAP_STATE_DISABLED)
             self.assertEqual(health.last_chord_at, 1000.0)
+            self.assertTrue(health.records_events)
             self.assertEqual(health.reinstall_failures, 2)
             self.assertEqual(health.secure_input_at, 1000.8)
 

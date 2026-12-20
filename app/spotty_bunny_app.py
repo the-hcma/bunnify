@@ -1706,27 +1706,7 @@ def run_spotty_bunny_app() -> int:
         tap_state = TAP_STATE_MISSING
     else:
         tap_state = TAP_STATE_DISABLED
-    controller._tap_started_at = time.time()
-    controller._last_tap_event_at = None
-    controller._last_tap_event_persisted_at = 0.0
-    # Hand the write an empty snapshot: a default write keeps the previous
-    # process's last_event_at, which would look like this tap had already
-    # delivered events.
-    try_write_spotty_bunny_health(
-        previous=SpottyBunnyHealth(
-            last_chord_at=None,
-            last_event_at=None,
-            records_events=True,
-            reinstall_failures=0,
-            started_at=controller._tap_started_at,
-            tap=tap_state,
-            updated_at=0.0,
-        ),
-        records_events=True,
-        reinstall_failures=0,
-        started_at=controller._tap_started_at,
-        tap=tap_state,
-    )
+    _publish_startup_tap_health(controller, tap_state=tap_state)
     reset_reinstall_failures()
     if not tap_ok:
         _note_grant_blocked_tap(failures=0, quiet=True)
@@ -2738,6 +2718,33 @@ def _post_wake_event() -> None:
         event_type=NSEventTypeApplicationDefined,
         ns_app=NSApp,
         other_event=other_event,
+    )
+
+
+def _publish_startup_tap_health(
+    controller: SpottyBunnyController, *, tap_state: str
+) -> None:
+    """Record a fresh tap snapshot so doctor ignores the previous process."""
+    controller._tap_started_at = time.time()
+    controller._last_tap_event_at = None
+    controller._last_tap_event_persisted_at = 0.0
+    # Hand the write an empty snapshot: a default write keeps the previous
+    # process's last_event_at, which would look like this tap had already
+    # delivered events.
+    try_write_spotty_bunny_health(
+        previous=SpottyBunnyHealth(
+            last_chord_at=None,
+            last_event_at=None,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=controller._tap_started_at,
+            tap=tap_state,
+            updated_at=0.0,
+        ),
+        records_events=True,
+        reinstall_failures=0,
+        started_at=controller._tap_started_at,
+        tap=tap_state,
     )
 
 
