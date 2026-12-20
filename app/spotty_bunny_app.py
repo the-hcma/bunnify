@@ -498,6 +498,7 @@ class SpottyBunnyController(NSObject):
         self._last_secure_input_at: float | None = None
         self._last_tap_event_at: float | None = None
         self._last_tap_event_persisted_at = 0.0
+        self._last_tap_persist_attempt_at = 0.0
         self._logo_menu = None
         self._resolve_seq = 0
         self._resolving = False
@@ -2144,11 +2145,16 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
             health is not None and health.tap == TAP_STATE_SILENT
         )
         recovered_at = controller._last_tap_event_at
-        snapshot_at = None if health is None else health.updated_at
+        snapshot_event_at = None if health is None else health.last_event_at
+        snapshot_ok = health is not None and health.tap == TAP_STATE_OK
         if (
             awaiting_recovery
             and recovered_at is not None
-            and (snapshot_at is None or recovered_at > snapshot_at)
+            and (
+                not snapshot_ok
+                or snapshot_event_at is None
+                or recovered_at > snapshot_event_at
+            )
         ):
             # The tap delivered an event, but the recovery snapshot may not
             # have been persisted. Retry until that write succeeds.
@@ -2712,13 +2718,14 @@ def _startup_tap_publication(
     An enabled tap is not confirmed recovery when the previous process left the
     tap silent. The successor stays silent until it records a real event.
     """
+    awaiting = prior is not None and prior.tap == TAP_STATE_SILENT
     if tap_ok:
-        if prior is not None and prior.tap == TAP_STATE_SILENT:
+        if awaiting:
             return TAP_STATE_SILENT, True
         return TAP_STATE_OK, False
     if tap_missing:
-        return TAP_STATE_MISSING, False
-    return TAP_STATE_DISABLED, False
+        return TAP_STATE_MISSING, awaiting
+    return TAP_STATE_DISABLED, awaiting
 
 
 def _success_tap_state(
@@ -2787,6 +2794,10 @@ def _persist_tap_activity(controller: SpottyBunnyController, *, chord: bool) -> 
     newer = event_at is not None and event_at > controller._last_tap_event_persisted_at
     if not (chord or ((first or due) and newer)):
         return
+    last_attempt = controller._last_tap_persist_attempt_at
+    if not chord and last_attempt and now - last_attempt < EVENT_PERSIST_INTERVAL_S:
+        return
+    controller._last_tap_persist_attempt_at = now
     health = read_spotty_bunny_health()
     recovered_from_silent = controller._awaiting_tap_event or (
         health is not None and health.tap == TAP_STATE_SILENT
@@ -2823,6 +2834,7 @@ def _publish_startup_tap_health(
     controller._tap_started_at = time.time()
     controller._last_tap_event_at = None
     controller._last_tap_event_persisted_at = 0.0
+    controller._last_tap_persist_attempt_at = 0.0
     # Hand the write an empty snapshot: a default write keeps the previous
     # process's last_event_at, which would look like this tap had already
     # delivered events.
