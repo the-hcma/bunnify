@@ -78,6 +78,8 @@ from Foundation import (
     NSMakeRange,
     NSMutableAttributedString,
     NSOperationQueue,
+    NSRunLoop,
+    NSRunLoopCommonModes,
     NSThread,
     NSTimer,
 )
@@ -2699,6 +2701,30 @@ def _reinstall_event_tap(
     try_write_spotty_bunny_health(tap=tap)
 
 
+def _schedule_common_mode_timer(
+    controller: SpottyBunnyController,
+    interval: float,
+    selector: str,
+    *,
+    repeats: bool,
+) -> object:
+    """Run on the main loop in common modes, including menus and modal panels.
+
+    ``scheduledTimer`` uses only the default mode. The event tap is installed
+    in common modes, so a default-mode timer can stall while keys still arrive
+    and leave the health snapshot stale.
+    """
+    timer = NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(
+        interval,
+        controller,
+        selector,
+        None,
+        repeats,
+    )
+    NSRunLoop.currentRunLoop().addTimer_forMode_(timer, NSRunLoopCommonModes)
+    return timer
+
+
 def _schedule_default_browser_checks(controller: SpottyBunnyController) -> None:
     """Check once shortly after the overlay starts (login), then when due."""
     for interval, selector, repeats in (
@@ -2716,39 +2742,30 @@ def _schedule_default_browser_checks(controller: SpottyBunnyController) -> None:
 
 def _schedule_secure_input_polls(controller: SpottyBunnyController) -> None:
     """Sample Secure Input more often than the silent-tap idle window."""
-    controller._secure_input_timer = (
-        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-            SECURE_INPUT_POLL_INTERVAL_S,
-            controller,
-            "pollSecureInput:",
-            None,
-            True,
-        )
+    controller._secure_input_timer = _schedule_common_mode_timer(
+        controller,
+        SECURE_INPUT_POLL_INTERVAL_S,
+        "pollSecureInput:",
+        repeats=True,
     )
 
 
 def _schedule_tap_activity_persists(controller: SpottyBunnyController) -> None:
     """Persist tap activity on the main thread, off the event-tap callback."""
-    controller._tap_activity_timer = (
-        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-            EVENT_PERSIST_INTERVAL_S,
-            controller,
-            "persistTapActivity:",
-            None,
-            True,
-        )
+    controller._tap_activity_timer = _schedule_common_mode_timer(
+        controller,
+        EVENT_PERSIST_INTERVAL_S,
+        "persistTapActivity:",
+        repeats=True,
     )
 
 
 def _schedule_tap_health_checks(controller: SpottyBunnyController) -> None:
-    controller._tap_health_timer = (
-        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-            TAP_HEALTH_CHECK_INTERVAL_S,
-            controller,
-            "checkEventTapHealth:",
-            None,
-            True,
-        )
+    controller._tap_health_timer = _schedule_common_mode_timer(
+        controller,
+        TAP_HEALTH_CHECK_INTERVAL_S,
+        "checkEventTapHealth:",
+        repeats=True,
     )
 
 

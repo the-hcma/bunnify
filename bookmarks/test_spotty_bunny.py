@@ -5668,6 +5668,35 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
             persisted.last_chord_at, self.controller._last_chord_at, places=3
         )
 
+    def test_tap_activity_timer_runs_in_common_run_loop_modes(self) -> None:
+        from app import spotty_bunny_app
+
+        timer = MagicMock()
+        run_loop = MagicMock()
+        nstimer = MagicMock()
+        nstimer.timerWithTimeInterval_target_selector_userInfo_repeats_.return_value = (
+            timer
+        )
+        nsrunloop = MagicMock()
+        nsrunloop.currentRunLoop.return_value = run_loop
+        with (
+            patch.object(spotty_bunny_app, "NSTimer", nstimer),
+            patch.object(spotty_bunny_app, "NSRunLoop", nsrunloop),
+        ):
+            spotty_bunny_app._schedule_tap_activity_persists(self.controller)
+        nstimer.timerWithTimeInterval_target_selector_userInfo_repeats_.assert_called_once_with(
+            spotty_bunny_app.EVENT_PERSIST_INTERVAL_S,
+            self.controller,
+            "persistTapActivity:",
+            None,
+            True,
+        )
+        nstimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_.assert_not_called()
+        run_loop.addTimer_forMode_.assert_called_once_with(
+            timer, spotty_bunny_app.NSRunLoopCommonModes
+        )
+        self.assertIs(self.controller._tap_activity_timer, timer)
+
     def test_tap_callback_records_activity_without_writing_health(self) -> None:
         from app import spotty_bunny_app
         from app.spotty_bunny_tap_health import (
