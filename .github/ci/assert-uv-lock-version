@@ -13,6 +13,16 @@ if ! command -v uv >/dev/null 2>&1; then
   exit 1
 fi
 
+# Linux CI installs the helper with setup-tmp-layout. Windows and macOS call this
+# script directly and lack the GNU userland with-tmp-layout needs, so they keep
+# running uv here. The re-exec line is what the temp-layout lint looks for.
+if [[ -z "${CI_TMP_LAYOUT:-}" && "$(uname -s)" == Linux ]]; then
+  layout_bin="${REPOSITORY_HELPERS_DIR:-$HOME/work/ai/repository-helpers}/scripts/dev/with-tmp-layout"
+  if [[ -x "$layout_bin" ]]; then
+    CI_TMP_LAYOUT=1 exec "$layout_bin" uv -- bash "$0" "$@"
+  fi
+fi
+
 # Install the pin from .python-version (or uv default) without syncing the project.
 uv python install
 uv run --no-project python - <<'PY'
