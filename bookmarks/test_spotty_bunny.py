@@ -5280,6 +5280,38 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.assertTrue(health.awaiting_tap_event)
         self.assertTrue(self.controller._awaiting_tap_event)
 
+    def test_pending_chord_does_not_confirm_recovery_after_wake(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_tap_health import (
+            read_spotty_bunny_health,
+            write_spotty_bunny_health,
+        )
+
+        earlier = time.time() - 120
+        write_spotty_bunny_health(
+            awaiting_tap_event=True,
+            health_dir=self.health_dir,
+            last_event_at=earlier,
+            records_events=True,
+            reinstall_failures=1,
+            tap="silent",
+        )
+        self.controller._awaiting_tap_event = True
+        self.controller._last_tap_event_at = time.time()
+        self.controller._last_chord_at = time.time()
+        self.controller._last_chord_persisted_at = 0.0
+        spotty_bunny_app.SpottyBunnyController.workspaceDidWake_(self.controller, None)
+        self.assertIsNone(self.controller._last_tap_event_at)
+        spotty_bunny_app._persist_tap_activity(self.controller, chord=False)
+        health = read_spotty_bunny_health(health_dir=self.health_dir)
+        assert health is not None
+        self.assertEqual(health.tap, "silent")
+        self.assertTrue(health.awaiting_tap_event)
+        self.assertTrue(self.controller._awaiting_tap_event)
+        self.assertEqual(health.reinstall_failures, 1)
+        self.assertAlmostEqual(health.last_event_at, earlier, places=3)
+        self.assertIsNotNone(health.last_chord_at)
+
     def test_reenable_keeps_a_silent_tap_silent(self) -> None:
         from app import spotty_bunny_app
         from app.spotty_bunny_tap_health import (

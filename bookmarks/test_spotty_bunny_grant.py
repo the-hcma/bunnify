@@ -383,6 +383,7 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
         report: RuntimeGrant | None = None,
         running_executable: str | None = None,
         running_pid: int | None = None,
+        running_pids: tuple[int | None, ...] | None = None,
         tcc: TccStatus,
         tcc_after: tuple[TccStatus, ...] = (),
     ) -> tuple[int, str]:
@@ -436,7 +437,11 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
                 patch("app.spotty_bunny_agent.record_grant") as record,
                 patch(
                     "app.spotty_bunny_agent._running_agent_pid",
-                    return_value=running_pid,
+                    **(
+                        {"side_effect": list(running_pids)}
+                        if running_pids is not None
+                        else {"return_value": running_pid}
+                    ),
                 ),
                 patch(
                     "app.spotty_bunny_agent.process_executable",
@@ -785,6 +790,52 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
         self.assertIn("diagnosis: ok", text)
         self.assertNotIn("event tap is silent", text)
         self.assertGreaterEqual(reads["count"], 2)
+
+    def test_doctor_rechecks_the_running_pid_after_the_persist_wait(self) -> None:
+        now = time.time()
+        stale = SpottyBunnyHealth(
+            last_chord_at=now - 400,
+            last_event_at=now - 400,
+            records_events=True,
+            reinstall_failures=1,
+            started_at=now - 800,
+            tap="silent",
+            updated_at=now - 400,
+            pid=77,
+        )
+        fresh = SpottyBunnyHealth(
+            last_chord_at=now - 400,
+            last_event_at=now,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=now - 10,
+            tap="ok",
+            updated_at=now,
+            pid=78,
+        )
+        reads = {"count": 0}
+
+        def read_health() -> SpottyBunnyHealth:
+            reads["count"] += 1
+            return stale if reads["count"] == 1 else fresh
+
+        code, text = self._run(
+            current=NEW,
+            health=stale,
+            health_reads=read_health,
+            hid_idle=2.0,
+            recorded=NEW,
+            report=_report(executable=NEW.path, pid=78, updated_at=now),
+            running_executable=NEW.path,
+            running_pids=(77, 78),
+            tcc=TccStatus(True, True),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("diagnosis: ok", text)
+        self.assertIn("running_executable:", text)
+        self.assertIn("(pid 78)", text)
+        self.assertNotIn("earlier spotty-bunny process", text)
+        self.assertNotIn("event tap is silent", text)
 
     def test_doctor_rechecks_secure_input_after_the_persist_wait(self) -> None:
         now = time.time()

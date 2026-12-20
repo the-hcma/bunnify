@@ -308,22 +308,9 @@ def doctor_agent(
         input_monitoring=tcc.input_monitoring,
         recorded=recorded,
     )
-    out(f"interpreter: {current.label()}")
-    if running_executable is not None:
-        out(f"running_executable: {running_executable} (pid {running_pid})")
-    if agent_report is not None:
-        age = max(0, int(time.time() - agent_report.updated_at))
-        source = f"running spotty-bunny (pid {running_pid}, reported {age}s ago)"
-    else:
-        source = "launchd probe" + (f" ({rejection})" if rejection else "")
-    out(f"permissions_source: {source}")
-    out(f"accessibility: {'yes' if tcc.accessibility else 'no'}")
-    out(f"input_monitoring: {'yes' if tcc.input_monitoring else 'no'}")
     profiles_state = _check_browser_profiles(
         interpreter, probe=probe_browser_profiles, probe_tcc=probe_tcc
     )
-    if profiles_state is not None:
-        out(f"browser_profiles: {profiles_state}")
     hid_idle = (
         _check_hid_idle(probe_hid_idle, probe_tcc) if running_pid is not None else None
     )
@@ -344,7 +331,62 @@ def doctor_agent(
         snapshot_silent = health is not None and health.tap == TAP_STATE_SILENT
         if silent_issue is not None or snapshot_silent:
             (sleep_fn or time.sleep)(EVENT_PERSIST_INTERVAL_S + 1.0)
-            hid_idle = _check_hid_idle(probe_hid_idle, probe_tcc)
+            # launchd can replace the overlay during that wait. The pid sampled
+            # before the wait must not discard the successor's snapshot.
+            resampled_pid = _running_agent_pid()
+            if resampled_pid != running_pid:
+                running_pid = resampled_pid
+                running_executable = (
+                    process_executable(running_pid) if running_pid is not None else None
+                )
+                stale_running = (
+                    diagnose_running_agent(
+                        current=current,
+                        executable=running_executable,
+                        pid=running_pid,
+                    )
+                    if running_pid is not None
+                    else ()
+                )
+                report = read_runtime_grant()
+                rejection = (
+                    runtime_grant_rejection(report, pid=running_pid)
+                    if running_pid is not None and not stale_running
+                    else None
+                )
+                agent_report = (
+                    report
+                    if running_pid is not None
+                    and not stale_running
+                    and rejection is None
+                    else None
+                )
+                if agent_report is not None:
+                    tcc = TccStatus(
+                        accessibility=agent_report.accessibility,
+                        input_monitoring=agent_report.input_monitoring,
+                    )
+                else:
+                    try:
+                        tcc = (probe_tcc or _probe_tcc)(interpreter)
+                    except ImportError:
+                        err(MACOS_EXTRA_HINT)
+                        return 1
+                    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                        out(f"problem: could not verify TCC for {interpreter}: {exc}")
+                        return 1
+                diagnosis = diagnose_grant(
+                    accessibility=tcc.accessibility,
+                    agent_installed=installed,
+                    current=current,
+                    input_monitoring=tcc.input_monitoring,
+                    recorded=recorded,
+                )
+            hid_idle = (
+                _check_hid_idle(probe_hid_idle, probe_tcc)
+                if running_pid is not None
+                else None
+            )
             health = read_spotty_bunny_health()
             stale_health = _health_from_earlier_process(health, running_pid=running_pid)
             if stale_health:
@@ -357,6 +399,19 @@ def doctor_agent(
                 silent_issue = tap_silent_problem(
                     health, hid_idle_s=hid_idle, now=time.time()
                 )
+    out(f"interpreter: {current.label()}")
+    if running_executable is not None:
+        out(f"running_executable: {running_executable} (pid {running_pid})")
+    if agent_report is not None:
+        age = max(0, int(time.time() - agent_report.updated_at))
+        source = f"running spotty-bunny (pid {running_pid}, reported {age}s ago)"
+    else:
+        source = "launchd probe" + (f" ({rejection})" if rejection else "")
+    out(f"permissions_source: {source}")
+    out(f"accessibility: {'yes' if tcc.accessibility else 'no'}")
+    out(f"input_monitoring: {'yes' if tcc.input_monitoring else 'no'}")
+    if profiles_state is not None:
+        out(f"browser_profiles: {profiles_state}")
     if health is not None:
         out(f"last_event: {format_activity_timestamp(health.last_event_at)}")
         out(f"last_chord: {format_activity_timestamp(health.last_chord_at)}")

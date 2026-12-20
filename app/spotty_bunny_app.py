@@ -1733,6 +1733,9 @@ def run_spotty_bunny_app() -> int:
     # AppHelper.runEventLoop() skips Mach SIGINT when NSApp already exists.
     MachSignals.signal(signal.SIGINT, _quit_on_sigint)
     NSApp.run()
+    # The tap callback keeps chord times in memory. Flush them on a clean exit
+    # so status and doctor still see a hotkey that completed before the timer.
+    _persist_tap_activity(controller, chord=False)
     logger.info("event loop exited")
     return 0
 
@@ -2875,20 +2878,42 @@ def _persist_tap_activity(controller: SpottyBunnyController, *, chord: bool) -> 
     controller._last_tap_persist_attempt_at = now
     health = read_spotty_bunny_health()
     failed_tap = health is not None and health.tap in _FAILED_TAP_STATES
-    recovered_from_silent = (not failed_tap) and (
-        controller._awaiting_tap_event
-        or (
-            health is not None
-            and (health.tap == TAP_STATE_SILENT or health.awaiting_tap_event)
-        )
+    awaiting_recovery = controller._awaiting_tap_event or (
+        health is not None
+        and (health.tap == TAP_STATE_SILENT or health.awaiting_tap_event)
     )
+    # A chord recorded before a rebuild is not an event from the current tap.
+    recovered_from_silent = (
+        (not failed_tap) and awaiting_recovery and event_at is not None
+    )
+    if event_at is None:
+        tap = (
+            health.tap
+            if health is not None
+            else (TAP_STATE_SILENT if awaiting_recovery else TAP_STATE_OK)
+        )
+        written = try_write_spotty_bunny_health(
+            last_chord_at=chord_at if chord_pending else (now if chord else None),
+            tap=tap,
+        )
+        if written is None:
+            return
+        if chord_pending and isinstance(chord_at, float):
+            controller._last_chord_persisted_at = chord_at
+        return
     written = try_write_spotty_bunny_health(
         awaiting_tap_event=False if recovered_from_silent else None,
         last_chord_at=chord_at if chord_pending else (now if chord else None),
-        last_event_at=event_at if event_at is not None else now,
+        last_event_at=event_at,
         records_events=True,
         reinstall_failures=0 if recovered_from_silent else None,
-        tap=health.tap if failed_tap and health is not None else TAP_STATE_OK,
+        tap=(
+            health.tap
+            if failed_tap and health is not None
+            else TAP_STATE_SILENT
+            if awaiting_recovery and not recovered_from_silent
+            else TAP_STATE_OK
+        ),
     )
     if written is None:
         return
