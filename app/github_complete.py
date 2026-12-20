@@ -74,6 +74,13 @@ def infer_fixed_github_org(url_template: str) -> str | None:
     return match.group(1)
 
 
+def invalidate_github_token_cache() -> None:
+    """Drop the cached ``gh auth token`` so the next lookup can see a new login."""
+    global _token_cache, _token_cache_expires_at
+    _token_cache = _UNSET
+    _token_cache_expires_at = 0.0
+
+
 def _cache_get(key: str) -> list[str] | None:
     with _cache_lock:
         hit = _cache.get(key)
@@ -100,6 +107,7 @@ def _warn_github_rest_failure(
 ) -> None:
     """Log a GitHub REST failure, collapsing 401/403 into one throttled warning."""
     if status == _INVALID_TOKEN_STATUS:
+        invalidate_github_token_cache()
         _warn_throttled(
             "github-auth:401",
             "GitHub token invalid (HTTP %s); replace or unset GITHUB_TOKEN/"
@@ -344,63 +352,11 @@ def github_doctor_report(
     HTTP 403 is also a problem, but it is not treated as an invalid token:
     scopes, SSO, or rate limits can produce the same status.
     """
-    auth = token if token is not None else resolve_github_token(runner=runner)
-    if not auth:
-        return (["token: missing (Tab completion needs gh auth login)"], False)
-    if not _github_token_header_safe(auth):
-        return (
-            [
-                "token: malformed",
-                "problem: GitHub token is malformed; replace or unset "
-                "GITHUB_TOKEN/GH_TOKEN, or refresh credentials with: "
-                "gh auth login",
-            ],
-            True,
+    if token is None:
+        return _github_doctor_report_for_credentials(
+            opener=opener, runner=runner, timeout=timeout
         )
-    request = urllib.request.Request(
-        f"{_API_ROOT}/user",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {auth}",
-            "User-Agent": "bunnify-cli",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-        method="GET",
-    )
-    open_url = opener or urllib.request.urlopen
-    try:
-        with open_url(request, timeout=timeout) as response:
-            response.read()
-        return (["token: ok"], False)
-    except urllib.error.HTTPError as exc:
-        if exc.code == _INVALID_TOKEN_STATUS:
-            return (
-                [
-                    "token: invalid",
-                    "problem: GitHub token invalid; replace or unset "
-                    "GITHUB_TOKEN/GH_TOKEN, or refresh credentials with: "
-                    "gh auth login",
-                ],
-                True,
-            )
-        if exc.code == _FORBIDDEN_STATUS:
-            return (
-                [
-                    "token: forbidden",
-                    "problem: GitHub API returned HTTP 403; check token scopes, "
-                    "SSO authorization, or rate limits",
-                ],
-                True,
-            )
-        return ([f"token: unknown (GitHub API HTTP {exc.code})"], False)
-    except (
-        ValueError,
-        http.client.HTTPException,
-        urllib.error.URLError,
-        TimeoutError,
-        OSError,
-    ):
-        return (["token: unknown (GitHub API request failed)"], False)
+    return _github_doctor_check_token(token, opener=opener, timeout=timeout)
 
 
 def github_token_from_environ(
@@ -441,6 +397,7 @@ def _run_gh(
     timeout: float,
     runner: GhRunner | None = None,
     capture_output: bool = True,
+    environ: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     run = runner or subprocess.run
     kwargs: dict[str, Any] = {
@@ -451,6 +408,8 @@ def _run_gh(
     }
     if capture_output:
         kwargs["capture_output"] = True
+    if environ is not None:
+        kwargs["env"] = dict(environ)
     return run(**kwargs)
 
 
@@ -458,6 +417,8 @@ def github_token_from_gh(
     *,
     runner: GhRunner | None = None,
     timeout: float = _GH_TOKEN_TIMEOUT_SECONDS,
+    warn: bool = True,
+    environ: Mapping[str, str] | None = None,
 ) -> str | None:
     """Return the token from ``gh auth token`` when the CLI is logged in."""
     try:
@@ -466,23 +427,26 @@ def github_token_from_gh(
             timeout=timeout,
             runner=runner,
             capture_output=True,
+            environ=environ,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        _warn_throttled(
-            "gh-auth-token-exc",
-            "gh auth token failed: %s",
-            exc,
-        )
+        if warn:
+            _warn_throttled(
+                "gh-auth-token-exc",
+                "gh auth token failed: %s",
+                exc,
+            )
         logger.debug("gh auth token failed: %s", exc, exc_info=True)
         return None
     if completed.returncode != 0:
         stderr = (completed.stderr or "").strip()
-        _warn_throttled(
-            "gh-auth-token-exit",
-            "gh auth token exited %s%s",
-            completed.returncode,
-            f": {stderr}" if stderr else "",
-        )
+        if warn:
+            _warn_throttled(
+                "gh-auth-token-exit",
+                "gh auth token exited %s%s",
+                completed.returncode,
+                f": {stderr}" if stderr else "",
+            )
         logger.debug("gh auth token exited %s: %s", completed.returncode, stderr)
         return None
     token = (completed.stdout or "").strip()
@@ -543,6 +507,7 @@ def resolve_github_token(
     use_cache: bool = True,
     monotonic: Callable[[], float] | None = None,
     negative_ttl_seconds: float = _NEGATIVE_TOKEN_TTL_SECONDS,
+    warn: bool = True,
 ) -> str | None:
     """
     Resolve a GitHub token for completion API calls.
@@ -563,7 +528,7 @@ def resolve_github_token(
             return _token_cache
         if now < _token_cache_expires_at:
             return None
-    token = github_token_from_gh(runner=runner)
+    token = github_token_from_gh(runner=runner, warn=warn)
     if use_cache:
         if token:
             _token_cache = token
@@ -571,11 +536,12 @@ def resolve_github_token(
         else:
             _token_cache = None
             _token_cache_expires_at = now + negative_ttl_seconds
-            _warn_throttled(
-                "github-token-missing",
-                "GitHub Tab completion has no token — set GITHUB_TOKEN / "
-                "GH_TOKEN or run: gh auth login",
-            )
+            if warn:
+                _warn_throttled(
+                    "github-token-missing",
+                    "GitHub Tab completion has no token — set GITHUB_TOKEN / "
+                    "GH_TOKEN or run: gh auth login",
+                )
     return token
 
 
@@ -661,6 +627,139 @@ def user_is_admin() -> bool:
 def warn_github_completion(key: str, message: str, *args: object) -> None:
     """Emit a throttled WARNING for GitHub completion UX (no token material)."""
     _warn_throttled(key, message, *args)
+
+
+def _github_doctor_check_token(
+    auth: str,
+    *,
+    opener: Any | None,
+    timeout: float,
+    label: str = "token",
+) -> tuple[list[str], bool]:
+    """Probe GitHub with *auth* and return doctor lines for that credential."""
+    if not auth:
+        return ([f"{label}: missing (Tab completion needs gh auth login)"], False)
+    if not _github_token_header_safe(auth):
+        return (
+            [
+                f"{label}: malformed",
+                "problem: GitHub token is malformed; replace or unset "
+                "GITHUB_TOKEN/GH_TOKEN, or refresh credentials with: "
+                "gh auth login",
+            ],
+            True,
+        )
+    user_lines, user_failed, user_ok = _github_doctor_probe(
+        "/user", auth, label=label, opener=opener, timeout=timeout
+    )
+    if not user_ok:
+        return user_lines, user_failed
+    org_lines, org_failed, org_ok = _github_doctor_probe(
+        "/user/orgs", auth, label=label, opener=opener, timeout=timeout
+    )
+    if not org_ok:
+        return org_lines, org_failed
+    return ([f"{label}: ok"], False)
+
+
+def _github_doctor_probe(
+    path: str,
+    auth: str,
+    *,
+    label: str,
+    opener: Any | None,
+    timeout: float,
+) -> tuple[list[str], bool, bool]:
+    """GET *path*. Returns ``(lines, failed, ok)``."""
+    request = urllib.request.Request(
+        f"{_API_ROOT}{path}",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {auth}",
+            "User-Agent": "bunnify-cli",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+        method="GET",
+    )
+    open_url = opener or urllib.request.urlopen
+    try:
+        with open_url(request, timeout=timeout) as response:
+            response.read()
+        return ([], False, True)
+    except urllib.error.HTTPError as exc:
+        if exc.code == _INVALID_TOKEN_STATUS:
+            return (
+                [
+                    f"{label}: invalid",
+                    "problem: GitHub token invalid; replace or unset "
+                    "GITHUB_TOKEN/GH_TOKEN, or refresh credentials with: "
+                    "gh auth login",
+                ],
+                True,
+                False,
+            )
+        if exc.code == _FORBIDDEN_STATUS:
+            return (
+                [
+                    f"{label}: forbidden",
+                    "problem: GitHub API returned HTTP 403; check token scopes, "
+                    "SSO authorization, or rate limits",
+                ],
+                True,
+                False,
+            )
+        return ([f"{label}: unknown (GitHub API HTTP {exc.code})"], False, False)
+    except (
+        ValueError,
+        http.client.HTTPException,
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+    ):
+        return ([f"{label}: unknown (GitHub API request failed)"], False, False)
+
+
+def _github_doctor_report_for_credentials(
+    *,
+    opener: Any | None,
+    runner: GhRunner | None,
+    timeout: float,
+) -> tuple[list[str], bool]:
+    """Check the shell token and the LaunchAgent ``gh auth token`` separately."""
+    if sys.platform != "darwin":
+        auth = resolve_github_token(runner=runner, warn=False)
+        if not auth:
+            return (["token: missing (Tab completion needs gh auth login)"], False)
+        return _github_doctor_check_token(auth, opener=opener, timeout=timeout)
+    shell = github_token_from_environ()
+    overlay_env = dict(os.environ)
+    overlay_env.pop("GITHUB_TOKEN", None)
+    overlay_env.pop("GH_TOKEN", None)
+    # gh prefers GITHUB_TOKEN/GH_TOKEN, and the process cache may hold that
+    # shell token. The LaunchAgent sees neither, so ask gh with both removed.
+    overlay = github_token_from_gh(runner=runner, warn=False, environ=overlay_env)
+    if shell and overlay and shell == overlay:
+        return _github_doctor_check_token(shell, opener=opener, timeout=timeout)
+    if shell and overlay:
+        shell_lines, shell_failed = _github_doctor_check_token(
+            shell, opener=opener, timeout=timeout, label="shell token"
+        )
+        overlay_lines, overlay_failed = _github_doctor_check_token(
+            overlay, opener=opener, timeout=timeout, label="overlay token"
+        )
+        return shell_lines + overlay_lines, shell_failed or overlay_failed
+    if shell:
+        lines, failed = _github_doctor_check_token(
+            shell, opener=opener, timeout=timeout, label="shell token"
+        )
+        lines.append(
+            "problem: Spotty Bunny does not inherit GITHUB_TOKEN/GH_TOKEN; "
+            "the LaunchAgent uses gh auth token"
+        )
+        return lines, True
+    if overlay:
+        return _github_doctor_check_token(overlay, opener=opener, timeout=timeout)
+    return (["token: missing (Tab completion needs gh auth login)"], False)
 
 
 def _github_get_json(
