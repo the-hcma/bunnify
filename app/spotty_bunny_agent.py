@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
@@ -1478,25 +1479,19 @@ def warn_if_browser_profiles_blocked(
 def _probe_hid_idle_seconds() -> float | None:
     """Seconds since the last HID keyboard event, or ``None`` when unavailable."""
     try:
-        from Quartz import (
-            CGEventSourceSecondsSinceLastEventType,
-            kCGEventFlagsChanged,
-            kCGEventKeyDown,
-            kCGEventKeyUp,
-            kCGEventSourceStateHIDSystemState,
-        )
+        quartz = importlib.import_module("Quartz")
     except ImportError:
         return None
     from app.spotty_bunny_tap_health import keyboard_idle_seconds
 
     return keyboard_idle_seconds(
-        lambda event_type: CGEventSourceSecondsSinceLastEventType(
-            kCGEventSourceStateHIDSystemState, event_type
+        lambda event_type: quartz.CGEventSourceSecondsSinceLastEventType(
+            quartz.kCGEventSourceStateHIDSystemState, event_type
         ),
         (
-            int(kCGEventFlagsChanged),
-            int(kCGEventKeyDown),
-            int(kCGEventKeyUp),
+            int(quartz.kCGEventFlagsChanged),
+            int(quartz.kCGEventKeyDown),
+            int(quartz.kCGEventKeyUp),
         ),
     )
 
