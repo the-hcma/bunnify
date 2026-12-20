@@ -331,7 +331,9 @@ def write_spotty_bunny_health(
     payload = _format_health(snapshot)
     temp = path.with_name(f"{path.name}.tmp")
     temp.write_text(payload, encoding="utf-8")
+    temp.chmod(0o600)
     temp.replace(path)
+    path.chmod(0o600)
     if use_cache:
         _health_cache = snapshot
     return snapshot

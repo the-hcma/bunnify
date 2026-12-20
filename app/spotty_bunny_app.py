@@ -416,7 +416,7 @@ class SpottyBunnyController(NSObject):
 
     def pollSecureInput_(self, _timer) -> None:
         """Record Secure Input so a short password prompt is not missed."""
-        _note_secure_input()
+        _note_secure_input(self)
 
     def checkForUpdates_(self, _sender) -> None:
         """Force an immediate PyPI/server check, bypassing the daily cache.
@@ -488,6 +488,7 @@ class SpottyBunnyController(NSObject):
         self._history = HistoryNavigator()
         self._history_search = HistorySearchSession()
         self._io = ThreadIo()
+        self._last_secure_input_at: float | None = None
         self._last_tap_event_at: float | None = None
         self._last_tap_event_persisted_at = 0.0
         self._logo_menu = None
@@ -1699,13 +1700,12 @@ def run_spotty_bunny_app() -> int:
     # tries to heal it and counts the failure if that does not work. When the
     # cause is missing TCC grants (Homebrew Python moved, etc.), log that now
     # so KeepAlive thrash is not the first signal (bunnify#686).
+    prior_health = read_spotty_bunny_health()
     tap_ok = _startup_event_tap(controller)
-    if tap_ok:
-        tap_state = TAP_STATE_OK
-    elif controller.tap is None:
-        tap_state = TAP_STATE_MISSING
-    else:
-        tap_state = TAP_STATE_DISABLED
+    tap_state, awaiting = _startup_tap_publication(
+        prior_health, tap_missing=controller.tap is None, tap_ok=tap_ok
+    )
+    controller._awaiting_tap_event = awaiting
     _publish_startup_tap_health(controller, tap_state=tap_state)
     reset_reinstall_failures()
     if not tap_ok:
@@ -2090,7 +2090,7 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
     """Re-enable or reinstall the tap when macOS disables it silently."""
     _record_runtime_grant()
     _resolve_configured_chord(controller)
-    _note_secure_input()
+    _note_secure_input(controller)
     tap = controller.tap
     action = decide_tap_health_check(
         tap_is_none=tap is None,
@@ -2130,9 +2130,30 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
             return
         controller._silent_tap_streak = 0
         health = read_spotty_bunny_health()
-        if controller._awaiting_tap_event or (
+        awaiting_recovery = controller._awaiting_tap_event or (
             health is not None and health.tap == TAP_STATE_SILENT
+        )
+        recovered_at = controller._last_tap_event_at
+        snapshot_at = None if health is None else health.updated_at
+        if (
+            awaiting_recovery
+            and recovered_at is not None
+            and (snapshot_at is None or recovered_at > snapshot_at)
         ):
+            # The tap delivered an event, but the recovery snapshot may not
+            # have been persisted. Retry until that write succeeds.
+            written = try_write_spotty_bunny_health(
+                last_event_at=recovered_at,
+                records_events=True,
+                reinstall_failures=0,
+                tap=TAP_STATE_OK,
+            )
+            if written is not None:
+                controller._awaiting_tap_event = False
+                controller._last_tap_event_persisted_at = recovered_at
+                reset_reinstall_failures()
+            return
+        if awaiting_recovery:
             # A silent heal is not recovered until the tap delivers an event.
             if health is None or health.tap != TAP_STATE_SILENT:
                 try_write_spotty_bunny_health(tap=TAP_STATE_SILENT)
@@ -2314,7 +2335,7 @@ def _event_tap_enabled(tap: object) -> bool:
 
 def _event_tap_silent_while_typing(controller: SpottyBunnyController) -> bool:
     """True when the tap is enabled but has gone quiet while the user types."""
-    if _note_secure_input():
+    if _note_secure_input(controller):
         return False
     now = time.time()
     last = controller._last_tap_event_at
@@ -2322,12 +2343,16 @@ def _event_tap_silent_while_typing(controller: SpottyBunnyController) -> bool:
     health = read_spotty_bunny_health()
     if started is None and health is not None:
         started = health.started_at
+    secure_input_at = controller._last_secure_input_at
+    if health is not None and health.secure_input_at is not None:
+        if secure_input_at is None or health.secure_input_at > secure_input_at:
+            secure_input_at = health.secure_input_at
     probe = SpottyBunnyHealth(
         last_chord_at=None,
         last_event_at=last,
         records_events=True,
         reinstall_failures=0,
-        secure_input_at=None if health is None else health.secure_input_at,
+        secure_input_at=secure_input_at,
         started_at=started,
         tap=TAP_STATE_OK,
         updated_at=now,
@@ -2495,13 +2520,15 @@ def _note_grant_blocked_tap(*, failures: int, quiet: bool = False) -> bool:
     return launchd
 
 
-def _note_secure_input() -> bool:
-    """Persist that Secure Input is on, and return whether it currently is."""
+def _note_secure_input(controller: SpottyBunnyController) -> bool:
+    """Remember that Secure Input is on, and return whether it currently is."""
     if not secure_event_input_enabled():
         return False
+    observed_at = time.time()
+    controller._last_secure_input_at = observed_at
     health = read_spotty_bunny_health()
     tap = TAP_STATE_OK if health is None else health.tap
-    try_write_spotty_bunny_health(secure_input_at=time.time(), tap=tap)
+    try_write_spotty_bunny_health(secure_input_at=observed_at, tap=tap)
     return True
 
 
@@ -2534,13 +2561,15 @@ def _record_tap_activity(controller: SpottyBunnyController, *, chord: bool) -> N
     recovered_from_silent = controller._awaiting_tap_event or (
         health is not None and health.tap == TAP_STATE_SILENT
     )
-    try_write_spotty_bunny_health(
+    written = try_write_spotty_bunny_health(
         last_chord_at=now if chord else None,
         last_event_at=now,
         records_events=True,
         reinstall_failures=0 if recovered_from_silent else None,
         tap=TAP_STATE_OK,
     )
+    if written is None:
+        return
     if recovered_from_silent:
         controller._awaiting_tap_event = False
         reset_reinstall_failures()
@@ -2654,6 +2683,23 @@ def _startup_event_tap(controller: SpottyBunnyController) -> bool:
         if not _started_by_launchd() or not _note_grant_blocked_tap(failures=0):
             raise
         return False
+
+
+def _startup_tap_publication(
+    prior: SpottyBunnyHealth | None, *, tap_missing: bool, tap_ok: bool
+) -> tuple[str, bool]:
+    """Choose the startup tap snapshot and whether recovery still needs an event.
+
+    An enabled tap is not confirmed recovery when the previous process left the
+    tap silent. The successor stays silent until it records a real event.
+    """
+    if tap_ok:
+        if prior is not None and prior.tap == TAP_STATE_SILENT:
+            return TAP_STATE_SILENT, True
+        return TAP_STATE_OK, False
+    if tap_missing:
+        return TAP_STATE_MISSING, False
+    return TAP_STATE_DISABLED, False
 
 
 def _success_tap_state(
