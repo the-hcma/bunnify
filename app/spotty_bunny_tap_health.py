@@ -17,6 +17,7 @@ EVENT_PERSIST_INTERVAL_S = 5.0
 HEALTH_FILE_NAME = ".spotty-bunny-health"
 HID_ACTIVE_WITHIN_S = 30.0
 MAX_TAP_REINSTALL_FAILURES = 3
+SECURE_INPUT_POLL_INTERVAL_S = 5.0
 TAP_HEALTH_CHECK_INTERVAL_S = 60.0
 TAP_SILENT_AFTER_S = 90.0
 TAP_STATE_DISABLED = "disabled"
@@ -219,8 +220,8 @@ def tap_silent_problem(
     if hid_idle_s is None or hid_idle_s > HID_ACTIVE_WITHIN_S:
         return None
     # Secure Input withholds keys from the tap while HID idle still looks like
-    # typing. Keep a grace window after it ends so a password prompt cannot
-    # look like a silent tap.
+    # typing. The overlay records it on a short poll, and this grace covers the
+    # gap after it ends so a password prompt is not treated as a silent tap.
     if (
         health.secure_input_at is not None
         and now - health.secure_input_at <= TAP_SILENT_AFTER_S

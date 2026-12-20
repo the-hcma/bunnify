@@ -4961,6 +4961,7 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.controller = MagicMock(tap=object())
         self.controller._last_tap_event_at = None
         self.controller._last_tap_event_persisted_at = 0.0
+        self.controller._silent_tap_streak = 0
         self.controller._tap_started_at = time.time()
         self.real_hid_idle_seconds = spotty_bunny_app._hid_idle_seconds
         patchers = (
@@ -5126,7 +5127,10 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
                 side_effect=lambda *_a, **kwargs: reinstalls.append(kwargs),
             ),
         ):
+            first = self._check(enabled=True)
             health = self._check(enabled=True)
+        self.assertEqual(first.reinstall_failures, 0)
+        self.assertEqual(first.tap, "ok")
         self.assertEqual(health.reinstall_failures, 1)
         self.assertEqual(health.tap, "silent")
         self.assertEqual(
@@ -5154,6 +5158,39 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.assertEqual(reinstalls, [])
         self.assertEqual(health.tap, "ok")
         self.assertEqual(health.reinstall_failures, 0)
+        self.assertIsNotNone(health.secure_input_at)
+
+    def test_one_silent_check_does_not_rebuild_the_tap(self) -> None:
+        from app import spotty_bunny_app
+
+        self.controller._tap_started_at = time.time() - 200
+        self.controller._last_tap_event_at = None
+        reinstalls: list[dict[str, object]] = []
+        with (
+            patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0),
+            patch.object(
+                spotty_bunny_app,
+                "_reinstall_event_tap",
+                side_effect=lambda *_a, **kwargs: reinstalls.append(kwargs),
+            ),
+        ):
+            health = self._check(enabled=True)
+        self.assertEqual(reinstalls, [])
+        self.assertEqual(health.tap, "ok")
+        self.assertEqual(health.reinstall_failures, 0)
+
+    def test_secure_input_poll_records_the_observation(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_tap_health import read_spotty_bunny_health
+
+        with patch.object(
+            spotty_bunny_app, "secure_event_input_enabled", return_value=True
+        ):
+            spotty_bunny_app.SpottyBunnyController.pollSecureInput_(
+                self.controller, None
+            )
+        health = read_spotty_bunny_health(health_dir=self.health_dir)
+        assert health is not None
         self.assertIsNotNone(health.secure_input_at)
 
     def test_secure_input_grace_does_not_heal_after_it_ends(self) -> None:
@@ -5272,6 +5309,7 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.controller._tap_started_at = time.time() - 200
         self.controller._last_tap_event_at = None
         with patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0):
+            self._check(enabled=True)
             health = self._check(enabled=True)
         self.assertEqual(health.tap, "silent")
         self.assertEqual(health.reinstall_failures, 1)
@@ -5289,6 +5327,7 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.controller._tap_started_at = time.time() - 200
         self.controller._last_tap_event_at = None
         with patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0):
+            self.assertEqual(self._check(enabled=True).reinstall_failures, 0)
             self.assertEqual(self._check(enabled=True).reinstall_failures, 1)
             self.assertEqual(self._check(enabled=True).reinstall_failures, 2)
             self.assertEqual(self.exits, [])

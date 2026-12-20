@@ -252,6 +252,7 @@ from app.spotty_bunny_status import (
 )
 from app.spotty_bunny_tap_health import (
     EVENT_PERSIST_INTERVAL_S,
+    SECURE_INPUT_POLL_INTERVAL_S,
     TAP_HEALTH_CHECK_INTERVAL_S,
     TAP_STATE_DISABLED,
     TAP_STATE_MISSING,
@@ -413,6 +414,10 @@ class SpottyBunnyController(NSObject):
         """Hourly tick: check the default web browser when a day has passed."""
         _check_default_browser(only_if_due=True)
 
+    def pollSecureInput_(self, _timer) -> None:
+        """Record Secure Input so a short password prompt is not missed."""
+        _note_secure_input()
+
     def checkForUpdates_(self, _sender) -> None:
         """Force an immediate PyPI/server check, bypassing the daily cache.
 
@@ -487,9 +492,11 @@ class SpottyBunnyController(NSObject):
         self._logo_menu = None
         self._resolve_seq = 0
         self._resolving = False
-        self._shortcuts_load_failed = False
+        self._secure_input_timer = None
         self._self_stale = False
         self._server_skewed = False
+        self._shortcuts_load_failed = False
+        self._silent_tap_streak = 0
         self._update_check_pending = False
         self._update_check_requeue = False
         self._update_status = read_cached_update_status()
@@ -1724,6 +1731,7 @@ def run_spotty_bunny_app() -> int:
         _note_grant_blocked_tap(failures=0, quiet=True)
     _register_wake_observer(controller)
     _schedule_tap_health_checks(controller)
+    _schedule_secure_input_polls(controller)
     _schedule_default_browser_checks(controller)
     logger.info("event loop starting (MachSignals SIGINT → NSApp.stop_)")
     # AppHelper.runEventLoop() skips Mach SIGINT when NSApp already exists.
@@ -2125,8 +2133,21 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
         # Only a tap still enabled a full interval after the last heal counts
         # as recovered; a reinstall that macOS disables again must keep counting.
         if _event_tap_silent_while_typing(controller):
+            controller._silent_tap_streak += 1
+            health = read_spotty_bunny_health()
+            already_silent = health is not None and health.tap == TAP_STATE_SILENT
+            # One quiet check can be a password prompt the Secure Input poll
+            # missed. Heal only after a second consecutive silent check.
+            if controller._silent_tap_streak < 2 and not already_silent:
+                logger.warning(
+                    "event tap health check: tap quiet while the keyboard is "
+                    "in use; confirming on the next check before rebuilding"
+                )
+                try_write_spotty_bunny_health(tap=TAP_STATE_OK)
+                return
             _heal_silent_event_tap(controller)
             return
+        controller._silent_tap_streak = 0
         health = read_spotty_bunny_health()
         if health is not None and health.tap == TAP_STATE_SILENT:
             # A silent heal is not recovered until the tap delivers an event.
@@ -2581,18 +2602,6 @@ def _reinstall_event_tap(
     try_write_spotty_bunny_health(tap=tap)
 
 
-def _schedule_tap_health_checks(controller: SpottyBunnyController) -> None:
-    controller._tap_health_timer = (
-        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-            TAP_HEALTH_CHECK_INTERVAL_S,
-            controller,
-            "checkEventTapHealth:",
-            None,
-            True,
-        )
-    )
-
-
 def _schedule_default_browser_checks(controller: SpottyBunnyController) -> None:
     """Check once shortly after the overlay starts (login), then when due."""
     for interval, selector, repeats in (
@@ -2606,6 +2615,31 @@ def _schedule_default_browser_checks(controller: SpottyBunnyController) -> None:
             None,
             repeats,
         )
+
+
+def _schedule_secure_input_polls(controller: SpottyBunnyController) -> None:
+    """Sample Secure Input more often than the silent-tap idle window."""
+    controller._secure_input_timer = (
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            SECURE_INPUT_POLL_INTERVAL_S,
+            controller,
+            "pollSecureInput:",
+            None,
+            True,
+        )
+    )
+
+
+def _schedule_tap_health_checks(controller: SpottyBunnyController) -> None:
+    controller._tap_health_timer = (
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            TAP_HEALTH_CHECK_INTERVAL_S,
+            controller,
+            "checkEventTapHealth:",
+            None,
+            True,
+        )
+    )
 
 
 def _started_by_launchd() -> bool:
