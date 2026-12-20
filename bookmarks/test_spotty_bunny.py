@@ -6663,7 +6663,8 @@ class SpottyBunnyTapHealthTests(SimpleTestCase):
             self.assertEqual(health.started_at, 999.0)
             self.assertEqual(health.updated_at, 1001.0)
             path = health_dir / ".spotty-bunny-health"
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            if os.name != "nt":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_write_preserves_unset_fields_from_previous_snapshot(self) -> None:
         from app.spotty_bunny_tap_health import (
