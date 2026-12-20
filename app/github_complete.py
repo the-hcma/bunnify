@@ -341,6 +341,7 @@ def github_completion_unavailable_message(
 def github_doctor_report(
     *,
     opener: Any | None = None,
+    overlay_credentials: bool = False,
     runner: GhRunner | None = None,
     timeout: float = _DEFAULT_TIMEOUT_SECONDS,
     token: str | None = None,
@@ -351,10 +352,15 @@ def github_doctor_report(
     token that GitHub rejects with 401 is a problem: doctor exits non-zero.
     HTTP 403 is also a problem, but it is not treated as an invalid token:
     scopes, SSO, or rate limits can produce the same status.
+    *overlay_credentials* also checks the LaunchAgent ``gh`` login, which the
+    shell token does not cover. Leave it false when Spotty Bunny is absent.
     """
     if token is None:
         return _github_doctor_report_for_credentials(
-            opener=opener, runner=runner, timeout=timeout
+            opener=opener,
+            overlay_credentials=overlay_credentials,
+            runner=runner,
+            timeout=timeout,
         )
     return _github_doctor_check_token(token, opener=opener, timeout=timeout)
 
@@ -400,8 +406,9 @@ def _run_gh(
     environ: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     run = runner or subprocess.run
+    gh_path = None if environ is None else environ.get("PATH")
     kwargs: dict[str, Any] = {
-        "args": [resolve_gh_executable(), *args],
+        "args": [resolve_gh_executable(path=gh_path), *args],
         "text": True,
         "timeout": timeout,
         "check": False,
@@ -453,11 +460,15 @@ def github_token_from_gh(
     return token or None
 
 
-def resolve_gh_executable() -> str:
+def resolve_gh_executable(*, path: str | None = None) -> str:
     """Return an absolute ``gh`` path when possible (LaunchAgent-safe PATH)."""
-    found = shutil.which("gh")
+    found = shutil.which("gh") if path is None else shutil.which("gh", path=path)
     if found:
         return found
+    # An explicit PATH is the LaunchAgent search path. Do not fall back to a
+    # gh the shell can see but that agent cannot.
+    if path is not None:
+        return "gh"
     for candidate in (
         Path("/opt/homebrew/bin/gh"),
         Path("/usr/local/bin/gh"),
@@ -722,21 +733,21 @@ def _github_doctor_probe(
 def _github_doctor_report_for_credentials(
     *,
     opener: Any | None,
+    overlay_credentials: bool,
     runner: GhRunner | None,
     timeout: float,
 ) -> tuple[list[str], bool]:
-    """Check the shell token and the LaunchAgent ``gh auth token`` separately."""
-    if sys.platform != "darwin":
+    """Check the shell token and, when asked, the LaunchAgent ``gh`` login."""
+    if sys.platform != "darwin" or not overlay_credentials:
         auth = resolve_github_token(runner=runner, warn=False)
         if not auth:
             return (["token: missing (Tab completion needs gh auth login)"], False)
         return _github_doctor_check_token(auth, opener=opener, timeout=timeout)
     shell = github_token_from_environ()
-    overlay_env = dict(os.environ)
-    overlay_env.pop("GITHUB_TOKEN", None)
-    overlay_env.pop("GH_TOKEN", None)
-    # gh prefers GITHUB_TOKEN/GH_TOKEN, and the process cache may hold that
-    # shell token. The LaunchAgent sees neither, so ask gh with both removed.
+    overlay_env = _launch_agent_gh_environ()
+    # The LaunchAgent plist sets PATH only. Shell tokens, GH_CONFIG_DIR, and
+    # the shell PATH are not part of that login, and the process cache may
+    # hold the shell token.
     overlay = github_token_from_gh(runner=runner, warn=False, environ=overlay_env)
     if shell and overlay and shell == overlay:
         return _github_doctor_check_token(shell, opener=opener, timeout=timeout)
@@ -887,6 +898,22 @@ def _github_get_owner_repos_json(
 def _github_token_header_safe(token: str) -> bool:
     """True when *token* can be sent as an HTTP Authorization value."""
     return bool(token) and all(0x21 <= ord(char) <= 0x7E for char in token)
+
+
+def _launch_agent_gh_environ() -> dict[str, str]:
+    """Environment the Spotty Bunny LaunchAgent uses to run ``gh auth token``."""
+    from app.spotty_bunny_agent import launchd_path_for_home
+
+    home = Path.home()
+    environ = {
+        "HOME": str(home),
+        "PATH": launchd_path_for_home(home),
+    }
+    user = os.environ.get("USER") or os.environ.get("LOGNAME")
+    if user:
+        environ["LOGNAME"] = user
+        environ["USER"] = user
+    return environ
 
 
 def list_github_orgs(

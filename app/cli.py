@@ -337,7 +337,15 @@ def run_doctor(
     code = run_status(env_path=env_path, print_fn=log, theme=colors)
     log("")
     log(colors.header("GitHub"))
-    github_lines, github_failed = github_doctor_report()
+    overlay_present = False
+    if sys.platform == "darwin":
+        from app.spotty_bunny_agent import is_agent_installed
+        from app.spotty_bunny_launch import spotty_bunny_is_running
+
+        overlay_present = is_agent_installed() or spotty_bunny_is_running()
+    github_lines, github_failed = github_doctor_report(
+        overlay_credentials=overlay_present
+    )
     for line in github_lines:
         log(colors.warn(line) if line.startswith("problem:") else line)
     if github_failed:
@@ -348,10 +356,9 @@ def run_doctor(
         log("Privacy-grant diagnostics are only available on macOS.")
         return code
     from app.doctor_checks import run_links_checks
-    from app.spotty_bunny_agent import doctor_agent, is_agent_installed
-    from app.spotty_bunny_launch import spotty_bunny_is_running
+    from app.spotty_bunny_agent import doctor_agent
 
-    if not (is_agent_installed() or spotty_bunny_is_running()):
+    if not overlay_present:
         log("Not installed. Install with: bunnify spotty-bunny install")
     else:
         code = max(

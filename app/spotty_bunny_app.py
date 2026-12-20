@@ -315,6 +315,9 @@ STATUS_WRAP_WIDTH = PANEL_WIDTH - 2.0 * PANEL_INSET
 
 logger = logging.getLogger(__name__)
 
+_FAILED_TAP_STATES = frozenset(
+    {TAP_STATE_DISABLED, TAP_STATE_MISSING, TAP_STATE_REINSTALLING}
+)
 _grant_keepalive_blocked_logged = False
 _last_runtime_grant: RuntimeGrant | None = None
 
@@ -2422,6 +2425,8 @@ def _heal_silent_event_tap(controller: SpottyBunnyController) -> None:
         read_spotty_bunny_health(), grants_ok=grants_ok
     )
     controller._awaiting_tap_event = True
+    # The event that proved the previous tap worked must not count as recovery.
+    controller._last_tap_event_at = None
     try_write_spotty_bunny_health(tap=TAP_STATE_SILENT, reinstall_failures=failures)
     if should_exit:
         blocked = _exit_after_tap_failure(failures)
@@ -2799,15 +2804,17 @@ def _persist_tap_activity(controller: SpottyBunnyController, *, chord: bool) -> 
         return
     controller._last_tap_persist_attempt_at = now
     health = read_spotty_bunny_health()
-    recovered_from_silent = controller._awaiting_tap_event or (
-        health is not None and health.tap == TAP_STATE_SILENT
+    failed_tap = health is not None and health.tap in _FAILED_TAP_STATES
+    recovered_from_silent = (not failed_tap) and (
+        controller._awaiting_tap_event
+        or (health is not None and health.tap == TAP_STATE_SILENT)
     )
     written = try_write_spotty_bunny_health(
         last_chord_at=now if chord else None,
         last_event_at=event_at if event_at is not None else now,
         records_events=True,
         reinstall_failures=0 if recovered_from_silent else None,
-        tap=TAP_STATE_OK,
+        tap=health.tap if failed_tap and health is not None else TAP_STATE_OK,
     )
     if written is None:
         return

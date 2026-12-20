@@ -5586,6 +5586,44 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         assert persisted is not None
         self.assertIsNotNone(persisted.last_event_at)
 
+    def test_persist_keeps_a_failed_tap_after_an_earlier_event(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_tap_health import (
+            read_spotty_bunny_health,
+            write_spotty_bunny_health,
+        )
+
+        spotty_bunny_app._note_tap_event(self.controller)
+        write_spotty_bunny_health(
+            health_dir=self.health_dir,
+            records_events=True,
+            reinstall_failures=1,
+            tap="disabled",
+        )
+        self.controller._awaiting_tap_event = True
+        spotty_bunny_app._persist_tap_activity(self.controller, chord=False)
+        health = read_spotty_bunny_health(health_dir=self.health_dir)
+        assert health is not None
+        self.assertEqual(health.tap, "disabled")
+        self.assertEqual(health.reinstall_failures, 1)
+        self.assertTrue(self.controller._awaiting_tap_event)
+
+    def test_silent_heal_ignores_the_event_from_before_the_rebuild(self) -> None:
+        from app import spotty_bunny_app
+
+        self.controller._tap_started_at = time.time() - 200
+        self.controller._last_tap_event_at = time.time() - 120
+        with patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0):
+            self._check(enabled=True)
+            silent = self._check(enabled=True)
+        self.assertEqual(silent.tap, "silent")
+        self.assertIsNone(self.controller._last_tap_event_at)
+        self.controller._last_hid_active_at = time.time() - 61
+        with patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=999.0):
+            idle = self._check(enabled=True)
+        self.assertEqual(idle.tap, "silent")
+        self.assertTrue(self.controller._awaiting_tap_event)
+
     def test_typing_earlier_in_the_check_interval_still_detects_silence(self) -> None:
         from app import spotty_bunny_app
 

@@ -7545,20 +7545,74 @@ class KeyUsageAndCompletionTests(TestCase):
             patch.object(github_complete.sys, "platform", "darwin"),
             patch.dict(
                 "os.environ",
-                {"GITHUB_TOKEN": "shell-token", "GH_TOKEN": ""},
+                {
+                    "GH_CONFIG_DIR": "/tmp/shell-gh",
+                    "GITHUB_TOKEN": "shell-token",
+                    "GH_TOKEN": "",
+                    "PATH": "/custom/bin:/usr/bin",
+                },
                 clear=False,
             ),
         ):
             lines, failed = github_doctor_report(
-                runner=gh_runner, opener=lambda *_a, **_k: FakeResponse()
+                overlay_credentials=True,
+                runner=gh_runner,
+                opener=lambda *_a, **_k: FakeResponse(),
             )
         self.assertTrue(failed)
         self.assertIn("shell token: ok", lines)
         self.assertTrue(any("does not inherit" in line for line in lines))
         self.assertIsNotNone(seen_env)
         assert seen_env is not None
+        self.assertNotIn("GH_CONFIG_DIR", seen_env)
         self.assertNotIn("GITHUB_TOKEN", seen_env)
         self.assertNotIn("GH_TOKEN", seen_env)
+        from pathlib import Path
+
+        from app.spotty_bunny_agent import launchd_path_for_home
+
+        self.assertEqual(seen_env.get("PATH"), launchd_path_for_home(Path.home()))
+        clear_github_completion_cache()
+
+    def test_github_doctor_report_accepts_a_shell_token_without_the_overlay(
+        self,
+    ) -> None:
+        from app import github_complete
+        from app.github_complete import (
+            clear_github_completion_cache,
+            github_doctor_report,
+        )
+
+        clear_github_completion_cache()
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                return b"{}"
+
+        with (
+            patch.object(github_complete.sys, "platform", "darwin"),
+            patch.dict(
+                "os.environ",
+                {"GITHUB_TOKEN": "shell-token", "GH_TOKEN": ""},
+                clear=False,
+            ),
+            patch(
+                "app.github_complete.github_token_from_gh",
+                side_effect=AssertionError("overlay gh lookup should not run"),
+            ),
+        ):
+            lines, failed = github_doctor_report(
+                overlay_credentials=False,
+                opener=lambda *_a, **_k: FakeResponse(),
+            )
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: ok"])
         clear_github_completion_cache()
 
     def test_invalid_github_token_clears_the_cached_gh_token(self) -> None:
@@ -7603,6 +7657,18 @@ class KeyUsageAndCompletionTests(TestCase):
             with patch("app.github_complete.shutil.which", return_value=None):
                 with patch.object(Path, "is_file", return_value=False):
                     self.assertEqual(resolve_gh_executable(), "gh")
+
+    def test_resolve_gh_executable_keeps_an_explicit_path(self) -> None:
+        from pathlib import Path
+
+        from app.github_complete import resolve_gh_executable
+
+        with (
+            patch("app.github_complete.shutil.which", return_value=None) as which,
+            patch.object(Path, "is_file", return_value=True),
+        ):
+            self.assertEqual(resolve_gh_executable(path="/launchd/bin"), "gh")
+        which.assert_called_once_with("gh", path="/launchd/bin")
 
     def test_resolve_gh_executable_finds_local_bin_off_path(self) -> None:
         import os

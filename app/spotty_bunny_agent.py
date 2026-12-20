@@ -52,6 +52,8 @@ from app.spotty_bunny_launch import (
     stop_spotty_bunny,
 )
 from app.spotty_bunny_tap_health import (
+    EVENT_PERSIST_INTERVAL_S,
+    TAP_STATE_SILENT,
     format_activity_timestamp,
     read_spotty_bunny_health,
     tap_problem,
@@ -193,6 +195,7 @@ def doctor_agent(
     program: Path | None = None,
     prompt_fn: Callable[[str], str] | None = None,
     request_tcc: TccFn | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
 ) -> int:
     """Diagnose why the hotkey may not work; offer to walk through the fix.
 
@@ -326,15 +329,28 @@ def doctor_agent(
     # Read the snapshot after the HID sample so a tap event that lands during
     # the idle probe is not compared against a stale last_event_at.
     health = read_spotty_bunny_health()
-    if health is not None:
-        out(f"last_event: {format_activity_timestamp(health.last_event_at)}")
-        out(f"last_chord: {format_activity_timestamp(health.last_chord_at)}")
-    tap_issue = tap_problem(health) if running_pid is not None else None
     silent_issue = None
     if running_pid is not None and not _secure_input_blocks_silent_check(
         probe_tcc, probe_secure_input
     ):
         silent_issue = tap_silent_problem(health, hid_idle_s=hid_idle, now=time.time())
+        # Ordinary keys are persisted on a 5-second timer. A snapshot read
+        # just after typing resumes can still hold the previous idle event.
+        if (
+            silent_issue is not None
+            and health is not None
+            and health.tap != TAP_STATE_SILENT
+        ):
+            (sleep_fn or time.sleep)(EVENT_PERSIST_INTERVAL_S + 1.0)
+            hid_idle = _check_hid_idle(probe_hid_idle, probe_tcc)
+            health = read_spotty_bunny_health()
+            silent_issue = tap_silent_problem(
+                health, hid_idle_s=hid_idle, now=time.time()
+            )
+    if health is not None:
+        out(f"last_event: {format_activity_timestamp(health.last_event_at)}")
+        out(f"last_chord: {format_activity_timestamp(health.last_chord_at)}")
+    tap_issue = tap_problem(health) if running_pid is not None else None
     profiles_configured = profiles_state == "no" and _default_profile_configured()
     extra_problem = bool(
         stale_running

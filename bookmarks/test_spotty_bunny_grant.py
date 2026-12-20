@@ -372,6 +372,7 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
         current: InterpreterIdentity,
         fresh_program: bool = False,
         health: SpottyBunnyHealth | None = None,
+        health_reads: Callable[[], SpottyBunnyHealth | None] | None = None,
         hid_idle: float | None = None,
         install_plist: bool = False,
         probe_secure_input: Callable[[], bool] | None = None,
@@ -442,7 +443,11 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
                 ),
                 patch(
                     "app.spotty_bunny_agent.read_spotty_bunny_health",
-                    return_value=health,
+                    **(
+                        {"side_effect": health_reads}
+                        if health_reads is not None
+                        else {"return_value": health}
+                    ),
                 ),
                 patch(
                     "app.spotty_bunny_agent.spotty_bunny_program",
@@ -467,6 +472,7 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
                     program=None if plist_program is not None else program,
                     prompt_fn=ask,
                     request_tcc=lambda _p: TccStatus(False, False),
+                    sleep_fn=lambda _seconds: None,
                 )
                 self.recorded_calls = record.call_count
                 self.reload_calls = reload.call_count
@@ -664,6 +670,48 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
         self.assertEqual(code, 1)
         self.assertIn("diagnosis: problem", text)
         self.assertIn("problem: event tap is silent while the keyboard is in use", text)
+
+    def test_doctor_rechecks_a_snapshot_that_lags_resumed_typing(self) -> None:
+        now = time.time()
+        stale = SpottyBunnyHealth(
+            last_chord_at=now - 400,
+            last_event_at=now - 400,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=now - 800,
+            tap="ok",
+            updated_at=now - 400,
+        )
+        fresh = SpottyBunnyHealth(
+            last_chord_at=now - 400,
+            last_event_at=now,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=now - 800,
+            tap="ok",
+            updated_at=now,
+        )
+        reads = {"count": 0}
+
+        def read_health() -> SpottyBunnyHealth:
+            reads["count"] += 1
+            return stale if reads["count"] == 1 else fresh
+
+        code, text = self._run(
+            current=NEW,
+            health=stale,
+            health_reads=read_health,
+            hid_idle=2.0,
+            recorded=NEW,
+            report=_report(executable=NEW.path, updated_at=now),
+            running_executable=NEW.path,
+            running_pid=77,
+            tcc=TccStatus(True, True),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("diagnosis: ok", text)
+        self.assertNotIn("event tap is silent", text)
+        self.assertGreaterEqual(reads["count"], 2)
 
     def test_doctor_ignores_quiet_tap_when_the_keyboard_is_idle(self) -> None:
         now = time.time()
@@ -1039,12 +1087,13 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
             patch(
                 "app.cli.github_doctor_report",
                 return_value=(["token: ok"], False),
-            ),
+            ) as github,
             patch("app.spotty_bunny_agent.is_agent_installed", return_value=True),
             patch("app.spotty_bunny_agent.doctor_agent", return_value=1) as doctor,
             patch("app.doctor_checks.run_links_checks", return_value=0),
         ):
             code = run_doctor(print_fn=lambda _l: None)
+        github.assert_called_once_with(overlay_credentials=True)
         doctor.assert_called_once()
         self.assertEqual(code, 1)
 
@@ -1057,7 +1106,7 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
             patch(
                 "app.cli.github_doctor_report",
                 return_value=(["token: ok"], False),
-            ),
+            ) as github,
             patch("app.spotty_bunny_agent.is_agent_installed", return_value=False),
             patch(
                 "app.spotty_bunny_launch.spotty_bunny_is_running", return_value=False
@@ -1066,6 +1115,7 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
             patch("app.doctor_checks.run_links_checks", return_value=0),
         ):
             code = run_doctor(print_fn=lambda _l: None)
+        github.assert_called_once_with(overlay_credentials=False)
         doctor.assert_not_called()
         self.assertEqual(code, 0)
 
