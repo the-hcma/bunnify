@@ -1053,8 +1053,9 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
                 return_value=(
                     [
                         "token: invalid",
-                        "problem: GitHub token invalid; refresh credentials "
-                        "with: gh auth login",
+                        "problem: GitHub token invalid; replace or unset "
+                        "GITHUB_TOKEN/GH_TOKEN, or refresh credentials with: "
+                        "gh auth login",
                     ],
                     True,
                 ),

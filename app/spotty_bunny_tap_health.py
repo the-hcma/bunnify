@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -129,6 +131,26 @@ def reset_reinstall_failures() -> None:
     """Clear the in-process reinstall failure counter."""
     global _reinstall_failures_in_memory
     _reinstall_failures_in_memory = 0
+
+
+def secure_event_input_enabled() -> bool:
+    """True when macOS Secure Input is withholding key events from taps.
+
+    Password fields, the lock screen, and Secure Keyboard Entry keep HID idle
+    low while a healthy tap sees no keys. A silent-tap check in that window
+    would rebuild a working tap and, after three checks, restart the overlay.
+    """
+    if sys.platform != "darwin":
+        return False
+    try:
+        carbon = ctypes.cdll.LoadLibrary(
+            "/System/Library/Frameworks/Carbon.framework/Carbon"
+        )
+        carbon.IsSecureEventInputEnabled.argtypes = []
+        carbon.IsSecureEventInputEnabled.restype = ctypes.c_bool
+        return bool(carbon.IsSecureEventInputEnabled())
+    except AttributeError, OSError:
+        return False
 
 
 def should_exit_after_reinstall_failures(

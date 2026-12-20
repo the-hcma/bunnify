@@ -4983,6 +4983,9 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
                 spotty_bunny_app, "_note_grant_blocked_tap", return_value=False
             ),
             patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=999.0),
+            patch.object(
+                spotty_bunny_app, "secure_event_input_enabled", return_value=False
+            ),
             patch.object(spotty_bunny_app, "_record_runtime_grant"),
             patch.object(spotty_bunny_app, "_resolve_configured_chord"),
             patch.object(spotty_bunny_app, "_teardown_event_tap"),
@@ -5097,6 +5100,16 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.assertEqual(self._check(enabled=False).reinstall_failures, 1)
         self.assertEqual(self.exits, [])
 
+    def test_a_tap_event_does_not_clear_the_disabled_heal_budget(self) -> None:
+        from app import spotty_bunny_app
+
+        self.assertEqual(self._check(enabled=False).reinstall_failures, 1)
+        spotty_bunny_app._record_tap_activity(self.controller, chord=False)
+        self.assertEqual(self._check(enabled=False).reinstall_failures, 2)
+        spotty_bunny_app._record_tap_activity(self.controller, chord=False)
+        self.assertEqual(self._check(enabled=False).reinstall_failures, 3)
+        self.assertEqual(self.exits, [3])
+
     def test_silent_enabled_tap_is_reinstalled_while_the_keyboard_is_in_use(
         self,
     ) -> None:
@@ -5119,6 +5132,28 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.assertEqual(
             reinstalls, [{"count_failure": False, "success_tap": "silent"}]
         )
+
+    def test_secure_input_does_not_heal_a_quiet_tap(self) -> None:
+        from app import spotty_bunny_app
+
+        self.controller._tap_started_at = time.time() - 200
+        self.controller._last_tap_event_at = None
+        reinstalls: list[dict[str, object]] = []
+        with (
+            patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0),
+            patch.object(
+                spotty_bunny_app, "secure_event_input_enabled", return_value=True
+            ),
+            patch.object(
+                spotty_bunny_app,
+                "_reinstall_event_tap",
+                side_effect=lambda *_a, **kwargs: reinstalls.append(kwargs),
+            ),
+        ):
+            health = self._check(enabled=True)
+        self.assertEqual(reinstalls, [])
+        self.assertEqual(health.tap, "ok")
+        self.assertEqual(health.reinstall_failures, 0)
 
     def test_mouse_only_activity_does_not_heal_a_quiet_tap(self) -> None:
         from app import spotty_bunny_app

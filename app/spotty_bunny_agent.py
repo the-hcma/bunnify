@@ -318,19 +318,19 @@ def doctor_agent(
     )
     if profiles_state is not None:
         out(f"browser_profiles: {profiles_state}")
+    hid_idle = (
+        _check_hid_idle(probe_hid_idle, probe_tcc) if running_pid is not None else None
+    )
+    # Read the snapshot after the HID sample so a tap event that lands during
+    # the idle probe is not compared against a stale last_event_at.
     health = read_spotty_bunny_health()
     if health is not None:
         out(f"last_event: {format_activity_timestamp(health.last_event_at)}")
         out(f"last_chord: {format_activity_timestamp(health.last_chord_at)}")
-    hid_idle = (
-        _check_hid_idle(probe_hid_idle, probe_tcc) if running_pid is not None else None
-    )
     tap_issue = tap_problem(health) if running_pid is not None else None
-    silent_issue = (
-        tap_silent_problem(health, hid_idle_s=hid_idle, now=time.time())
-        if running_pid is not None
-        else None
-    )
+    silent_issue = None
+    if running_pid is not None and not _secure_input_blocks_silent_check(probe_tcc):
+        silent_issue = tap_silent_problem(health, hid_idle_s=hid_idle, now=time.time())
     profiles_configured = profiles_state == "no" and _default_profile_configured()
     extra_problem = bool(
         stale_running
@@ -1881,6 +1881,18 @@ def _probe_tcc_for_status(
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         err(f"{COMMAND_NAME}: could not verify TCC for {interpreter}: {exc}")
         return None
+
+
+def _secure_input_blocks_silent_check(probe_tcc: TccFn | None) -> bool:
+    """Skip the silent-tap check while Secure Input hides keys from the tap.
+
+    Tests inject a TCC probe and stay offline, matching the HID idle check.
+    """
+    if probe_tcc is not None:
+        return False
+    from app.spotty_bunny_tap_health import secure_event_input_enabled
+
+    return secure_event_input_enabled()
 
 
 def _shell_exec_python_from_wrapper(raw: str) -> Path | None:

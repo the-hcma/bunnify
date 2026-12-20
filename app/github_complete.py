@@ -101,7 +101,8 @@ def _warn_github_rest_failure(
     if status == _INVALID_TOKEN_STATUS:
         _warn_throttled(
             "github-auth:401",
-            "GitHub token invalid (HTTP %s); refresh credentials with: gh auth login",
+            "GitHub token invalid (HTTP %s); replace or unset GITHUB_TOKEN/"
+            "GH_TOKEN, or refresh credentials with: gh auth login",
             status,
             window_s=_AUTH_WARN_THROTTLE_SECONDS,
         )
@@ -365,7 +366,8 @@ def github_doctor_report(
             return (
                 [
                     "token: invalid",
-                    "problem: GitHub token invalid; refresh credentials with: "
+                    "problem: GitHub token invalid; replace or unset "
+                    "GITHUB_TOKEN/GH_TOKEN, or refresh credentials with: "
                     "gh auth login",
                 ],
                 True,

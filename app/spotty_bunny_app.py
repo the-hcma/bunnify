@@ -264,6 +264,7 @@ from app.spotty_bunny_tap_health import (
     process_reinstall_failure,
     read_spotty_bunny_health,
     reset_reinstall_failures,
+    secure_event_input_enabled,
     tap_silent_problem,
     try_write_spotty_bunny_health,
 )
@@ -2306,6 +2307,8 @@ def _event_tap_enabled(tap: object) -> bool:
 
 def _event_tap_silent_while_typing(controller: SpottyBunnyController) -> bool:
     """True when the tap is enabled but has gone quiet while the user types."""
+    if secure_event_input_enabled():
+        return False
     now = time.time()
     last = controller._last_tap_event_at
     started = controller._tap_started_at
@@ -2508,14 +2511,17 @@ def _record_tap_activity(controller: SpottyBunnyController, *, chord: bool) -> N
     due = now - controller._last_tap_event_persisted_at >= EVENT_PERSIST_INTERVAL_S
     if not (chord or first or due):
         return
+    health = read_spotty_bunny_health()
+    recovered_from_silent = health is not None and health.tap == TAP_STATE_SILENT
     try_write_spotty_bunny_health(
         last_chord_at=now if chord else None,
         last_event_at=now,
         records_events=True,
-        reinstall_failures=0,
+        reinstall_failures=0 if recovered_from_silent else None,
         tap=TAP_STATE_OK,
     )
-    reset_reinstall_failures()
+    if recovered_from_silent:
+        reset_reinstall_failures()
     controller._last_tap_event_persisted_at = now
 
 
