@@ -714,6 +714,48 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
         self.assertNotIn("event tap is silent", text)
         self.assertGreaterEqual(reads["count"], 2)
 
+    def test_doctor_rechecks_a_silent_snapshot_that_lags_recovery(self) -> None:
+        now = time.time()
+        stale = SpottyBunnyHealth(
+            last_chord_at=now - 400,
+            last_event_at=now - 400,
+            records_events=True,
+            reinstall_failures=1,
+            started_at=now - 800,
+            tap="silent",
+            updated_at=now - 400,
+        )
+        fresh = SpottyBunnyHealth(
+            last_chord_at=now - 400,
+            last_event_at=now,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=now - 800,
+            tap="ok",
+            updated_at=now,
+        )
+        reads = {"count": 0}
+
+        def read_health() -> SpottyBunnyHealth:
+            reads["count"] += 1
+            return stale if reads["count"] == 1 else fresh
+
+        code, text = self._run(
+            current=NEW,
+            health=stale,
+            health_reads=read_health,
+            hid_idle=2.0,
+            recorded=NEW,
+            report=_report(executable=NEW.path, updated_at=now),
+            running_executable=NEW.path,
+            running_pid=77,
+            tcc=TccStatus(True, True),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("diagnosis: ok", text)
+        self.assertNotIn("event tap is silent", text)
+        self.assertGreaterEqual(reads["count"], 2)
+
     def test_doctor_rechecks_secure_input_after_the_persist_wait(self) -> None:
         now = time.time()
         health = SpottyBunnyHealth(

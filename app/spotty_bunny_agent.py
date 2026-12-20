@@ -335,24 +335,21 @@ def doctor_agent(
     ):
         silent_issue = tap_silent_problem(health, hid_idle_s=hid_idle, now=time.time())
         # Ordinary keys are persisted on a 5-second timer. A snapshot read
-        # just after typing resumes can still hold the previous idle event.
-        if (
-            silent_issue is not None
-            and health is not None
-            and health.tap != TAP_STATE_SILENT
-        ):
+        # just after typing resumes can still hold the previous idle event,
+        # including a tap the overlay has already marked silent.
+        snapshot_silent = health is not None and health.tap == TAP_STATE_SILENT
+        if silent_issue is not None or snapshot_silent:
             (sleep_fn or time.sleep)(EVENT_PERSIST_INTERVAL_S + 1.0)
             hid_idle = _check_hid_idle(probe_hid_idle, probe_tcc)
             health = read_spotty_bunny_health()
-            silent_issue = tap_silent_problem(
-                health, hid_idle_s=hid_idle, now=time.time()
-            )
             # Secure Input can start during the persist wait, before the
             # overlay's 5-second poll records it on the snapshot.
-            if silent_issue is not None and _secure_input_blocks_silent_check(
-                probe_tcc, probe_secure_input
-            ):
+            if _secure_input_blocks_silent_check(probe_tcc, probe_secure_input):
                 silent_issue = None
+            else:
+                silent_issue = tap_silent_problem(
+                    health, hid_idle_s=hid_idle, now=time.time()
+                )
     if health is not None:
         out(f"last_event: {format_activity_timestamp(health.last_event_at)}")
         out(f"last_chord: {format_activity_timestamp(health.last_chord_at)}")
