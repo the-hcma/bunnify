@@ -187,6 +187,7 @@ def doctor_agent(
     print_fn: Callable[[str], None] | None = None,
     probe_browser_profiles: Callable[[Path], bool | None] | None = None,
     probe_hid_idle: Callable[[], float | None] | None = None,
+    probe_secure_input: Callable[[], bool] | None = None,
     probe_tcc: TccFn | None = None,
     program: Path | None = None,
     prompt_fn: Callable[[str], str] | None = None,
@@ -329,7 +330,9 @@ def doctor_agent(
         out(f"last_chord: {format_activity_timestamp(health.last_chord_at)}")
     tap_issue = tap_problem(health) if running_pid is not None else None
     silent_issue = None
-    if running_pid is not None and not _secure_input_blocks_silent_check(probe_tcc):
+    if running_pid is not None and not _secure_input_blocks_silent_check(
+        probe_tcc, probe_secure_input
+    ):
         silent_issue = tap_silent_problem(health, hid_idle_s=hid_idle, now=time.time())
     profiles_configured = profiles_state == "no" and _default_profile_configured()
     extra_problem = bool(
@@ -1883,11 +1886,18 @@ def _probe_tcc_for_status(
         return None
 
 
-def _secure_input_blocks_silent_check(probe_tcc: TccFn | None) -> bool:
+def _secure_input_blocks_silent_check(
+    probe_tcc: TccFn | None,
+    probe_secure_input: Callable[[], bool] | None,
+) -> bool:
     """Skip the silent-tap check while Secure Input hides keys from the tap.
 
     Tests inject a TCC probe and stay offline, matching the HID idle check.
+    ``probe_secure_input`` lets a test exercise the Secure Input skip without
+    calling Carbon.
     """
+    if probe_secure_input is not None:
+        return bool(probe_secure_input())
     if probe_tcc is not None:
         return False
     from app.spotty_bunny_tap_health import secure_event_input_enabled

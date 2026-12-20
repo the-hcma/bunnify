@@ -374,6 +374,7 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
         health: SpottyBunnyHealth | None = None,
         hid_idle: float | None = None,
         install_plist: bool = False,
+        probe_secure_input: Callable[[], bool] | None = None,
         interactive: bool = False,
         plist_program: str | None = None,
         recorded: InterpreterIdentity | None,
@@ -461,6 +462,7 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
                     print_fn=lines.append,
                     probe_browser_profiles=browser_profiles,
                     probe_hid_idle=(None if hid_idle is None else (lambda: hid_idle)),
+                    probe_secure_input=probe_secure_input,
                     probe_tcc=probe,
                     program=None if plist_program is not None else program,
                     prompt_fn=ask,
@@ -678,6 +680,59 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
             current=NEW,
             health=health,
             hid_idle=120.0,
+            recorded=NEW,
+            report=_report(executable=NEW.path, updated_at=now),
+            running_executable=NEW.path,
+            running_pid=77,
+            tcc=TccStatus(True, True),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("diagnosis: ok", text)
+        self.assertNotIn("event tap is silent", text)
+
+    def test_doctor_skips_silent_tap_while_secure_input_is_on(self) -> None:
+        now = time.time()
+        health = SpottyBunnyHealth(
+            last_chord_at=now - 400,
+            last_event_at=now - 400,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=now - 800,
+            tap="ok",
+            updated_at=now,
+        )
+        code, text = self._run(
+            current=NEW,
+            health=health,
+            hid_idle=2.0,
+            probe_secure_input=lambda: True,
+            recorded=NEW,
+            report=_report(executable=NEW.path, updated_at=now),
+            running_executable=NEW.path,
+            running_pid=77,
+            tcc=TccStatus(True, True),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("diagnosis: ok", text)
+        self.assertNotIn("event tap is silent", text)
+
+    def test_doctor_honors_secure_input_grace_after_it_ends(self) -> None:
+        now = time.time()
+        health = SpottyBunnyHealth(
+            last_chord_at=now - 400,
+            last_event_at=now - 400,
+            records_events=True,
+            reinstall_failures=0,
+            secure_input_at=now - 20,
+            started_at=now - 800,
+            tap="ok",
+            updated_at=now,
+        )
+        code, text = self._run(
+            current=NEW,
+            health=health,
+            hid_idle=2.0,
+            probe_secure_input=lambda: False,
             recorded=NEW,
             report=_report(executable=NEW.path, updated_at=now),
             running_executable=NEW.path,

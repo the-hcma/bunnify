@@ -2101,6 +2101,7 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
     """Re-enable or reinstall the tap when macOS disables it silently."""
     _record_runtime_grant()
     _resolve_configured_chord(controller)
+    _note_secure_input()
     tap = controller.tap
     action = decide_tap_health_check(
         tap_is_none=tap is None,
@@ -2138,7 +2139,7 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
         raise RuntimeError("event tap health check ran without a tap")
     CGEventTapEnable(tap, True)
     if _event_tap_enabled(tap):
-        try_write_spotty_bunny_health(tap=TAP_STATE_OK)
+        try_write_spotty_bunny_health(tap=_success_tap_state())
         return
     grants_ok = not _note_grant_blocked_tap(failures=0, quiet=True)
     failures, should_exit = process_reinstall_failure(
@@ -2182,7 +2183,7 @@ def _create_event_tap_callback(
             if tap is not None:
                 CGEventTapEnable(tap, True)
                 if _event_tap_enabled(tap):
-                    try_write_spotty_bunny_health(tap=TAP_STATE_OK)
+                    try_write_spotty_bunny_health(tap=_success_tap_state())
                 else:
                     _run_on_main(
                         lambda: _reinstall_event_tap(controller, count_failure=False)
@@ -2307,7 +2308,7 @@ def _event_tap_enabled(tap: object) -> bool:
 
 def _event_tap_silent_while_typing(controller: SpottyBunnyController) -> bool:
     """True when the tap is enabled but has gone quiet while the user types."""
-    if secure_event_input_enabled():
+    if _note_secure_input():
         return False
     now = time.time()
     last = controller._last_tap_event_at
@@ -2320,6 +2321,7 @@ def _event_tap_silent_while_typing(controller: SpottyBunnyController) -> bool:
         last_event_at=last,
         records_events=True,
         reinstall_failures=0,
+        secure_input_at=None if health is None else health.secure_input_at,
         started_at=started,
         tap=TAP_STATE_OK,
         updated_at=now,
@@ -2486,6 +2488,16 @@ def _note_grant_blocked_tap(*, failures: int, quiet: bool = False) -> bool:
     return launchd
 
 
+def _note_secure_input() -> bool:
+    """Persist that Secure Input is on, and return whether it currently is."""
+    if not secure_event_input_enabled():
+        return False
+    health = read_spotty_bunny_health()
+    tap = TAP_STATE_OK if health is None else health.tap
+    try_write_spotty_bunny_health(secure_input_at=time.time(), tap=tap)
+    return True
+
+
 def _record_runtime_grant(*, time_fn: Callable[[], float] = time.time) -> None:
     """Publish this process's own grants: a terminal probe sees the terminal's."""
     global _last_runtime_grant
@@ -2549,6 +2561,8 @@ def _reinstall_event_tap(
     A silent-tap heal passes ``success_tap=silent`` so a successful rebuild
     stays marked silent until the tap delivers a real event.
     """
+    prior = read_spotty_bunny_health()
+    keep_silent = prior is not None and prior.tap == TAP_STATE_SILENT
     try_write_spotty_bunny_health(tap=TAP_STATE_REINSTALLING)
     try:
         _teardown_event_tap(controller)
@@ -2563,7 +2577,8 @@ def _reinstall_event_tap(
     if not enabled:
         _handle_reinstall_failure(count=count_failure, tap=TAP_STATE_DISABLED)
         return
-    try_write_spotty_bunny_health(tap=success_tap)
+    tap = TAP_STATE_SILENT if keep_silent else success_tap
+    try_write_spotty_bunny_health(tap=tap)
 
 
 def _schedule_tap_health_checks(controller: SpottyBunnyController) -> None:
@@ -2614,6 +2629,16 @@ def _startup_event_tap(controller: SpottyBunnyController) -> bool:
         if not _started_by_launchd() or not _note_grant_blocked_tap(failures=0):
             raise
         return False
+
+
+def _success_tap_state(*, requested: str = TAP_STATE_OK) -> str:
+    """Keep ``silent`` until the tap delivers a real event."""
+    if requested == TAP_STATE_SILENT:
+        return TAP_STATE_SILENT
+    health = read_spotty_bunny_health()
+    if health is not None and health.tap == TAP_STATE_SILENT:
+        return TAP_STATE_SILENT
+    return requested
 
 
 def _teardown_event_tap(controller: SpottyBunnyController) -> None:

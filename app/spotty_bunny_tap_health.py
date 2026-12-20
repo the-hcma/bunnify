@@ -41,6 +41,7 @@ class SpottyBunnyHealth:
     tap: str
     updated_at: float
     records_events: bool = False
+    secure_input_at: float | None = None
     started_at: float | None = None
 
 
@@ -217,6 +218,14 @@ def tap_silent_problem(
         return None
     if hid_idle_s is None or hid_idle_s > HID_ACTIVE_WITHIN_S:
         return None
+    # Secure Input withholds keys from the tap while HID idle still looks like
+    # typing. Keep a grace window after it ends so a password prompt cannot
+    # look like a silent tap.
+    if (
+        health.secure_input_at is not None
+        and now - health.secure_input_at <= TAP_SILENT_AFTER_S
+    ):
+        return None
     last = health.last_event_at
     started = health.started_at
     # A previous process's last_event_at must not count as this run's activity.
@@ -241,6 +250,7 @@ def try_write_spotty_bunny_health(
     previous: SpottyBunnyHealth | None = None,
     records_events: bool | None = None,
     reinstall_failures: int | None = None,
+    secure_input_at: float | None = None,
     started_at: float | None = None,
     tap: str,
     time_fn: Callable[[], float] | None = None,
@@ -254,6 +264,7 @@ def try_write_spotty_bunny_health(
             previous=previous,
             records_events=records_events,
             reinstall_failures=reinstall_failures,
+            secure_input_at=secure_input_at,
             started_at=started_at,
             tap=tap,
             time_fn=time_fn,
@@ -271,6 +282,7 @@ def write_spotty_bunny_health(
     previous: SpottyBunnyHealth | None = None,
     records_events: bool | None = None,
     reinstall_failures: int | None = None,
+    secure_input_at: float | None = None,
     started_at: float | None = None,
     tap: str,
     time_fn: Callable[[], float] | None = None,
@@ -297,6 +309,9 @@ def write_spotty_bunny_health(
     records = records_events
     if records is None:
         records = prior.records_events if prior is not None else False
+    secure = secure_input_at
+    if secure is None and prior is not None:
+        secure = prior.secure_input_at
     started = started_at
     if started is None and prior is not None:
         started = prior.started_at
@@ -305,6 +320,7 @@ def write_spotty_bunny_health(
         last_event_at=event,
         records_events=records,
         reinstall_failures=failures,
+        secure_input_at=secure,
         started_at=started,
         tap=tap,
         updated_at=updated_at,
@@ -326,6 +342,7 @@ def _format_health(health: SpottyBunnyHealth) -> str:
         f"last_event_at: {_format_optional_float(health.last_event_at)}",
         f"records_events: {1 if health.records_events else 0}",
         f"reinstall_failures: {health.reinstall_failures}",
+        f"secure_input_at: {_format_optional_float(health.secure_input_at)}",
         f"started_at: {_format_optional_float(health.started_at)}",
         f"tap: {health.tap}",
         f"updated_at: {health.updated_at:.3f}",
@@ -354,6 +371,7 @@ def _health_from_lines(lines: list[str]) -> SpottyBunnyHealth | None:
         last_event_at=_parse_optional_float(fields.get("last_event_at")),
         records_events=_parse_bool(fields.get("records_events")),
         reinstall_failures=_parse_int(fields.get("reinstall_failures"), default=0),
+        secure_input_at=_parse_optional_float(fields.get("secure_input_at")),
         started_at=_parse_optional_float(fields.get("started_at")),
         tap=tap,
         updated_at=_parse_float(fields.get("updated_at"), default=0.0),
