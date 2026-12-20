@@ -7265,6 +7265,64 @@ class KeyUsageAndCompletionTests(TestCase):
         self.assertFalse(any("GitHub token invalid" in line for line in logged.output))
         self.assertFalse(any("GitHub REST GET" in line for line in logged.output))
 
+    def test_github_doctor_report_keeps_a_malformed_token_out_of_the_diagnostic(
+        self,
+    ) -> None:
+        from app.github_complete import github_doctor_report
+
+        dummy = "dummy-secret\nleak"
+        calls = {"n": 0}
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            calls["n"] += 1
+            raise AssertionError("malformed token must not be sent")
+
+        lines, failed = github_doctor_report(token=dummy, opener=opener)
+        self.assertTrue(failed)
+        self.assertEqual(calls["n"], 0)
+        self.assertIn("token: malformed", lines)
+        self.assertTrue(any(line.startswith("problem:") for line in lines))
+        self.assertFalse(any(dummy in line or "dummy-secret" in line for line in lines))
+
+    def test_github_doctor_report_hides_a_value_error_that_quotes_the_token(
+        self,
+    ) -> None:
+        from app.github_complete import github_doctor_report
+
+        dummy = "dummy-secret"
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise ValueError(f"Invalid header value {dummy}")
+
+        lines, failed = github_doctor_report(token="ok", opener=opener)
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: unknown (GitHub API request failed)"])
+        self.assertFalse(any(dummy in line for line in lines))
+
+    def test_github_completion_does_not_log_a_malformed_token(self) -> None:
+        import logging
+
+        from app import github_complete
+        from app.github_complete import (
+            clear_github_completion_cache,
+            list_github_orgs,
+        )
+
+        clear_github_completion_cache()
+        github_complete._warn_throttle.clear()
+        dummy = "dummy-secret\nleak"
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise AssertionError("malformed token must not be sent")
+
+        with self.assertLogs("app.github_complete", level=logging.WARNING) as logged:
+            names = list_github_orgs(token=dummy, opener=opener, force_refresh=True)
+        self.assertEqual(names, [])
+        self.assertTrue(any("malformed" in line for line in logged.output))
+        self.assertFalse(
+            any(dummy in line or "dummy-secret" in line for line in logged.output)
+        )
+
     def test_github_doctor_report_flags_an_invalid_token(self) -> None:
         import urllib.error
 

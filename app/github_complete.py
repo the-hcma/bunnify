@@ -347,6 +347,16 @@ def github_doctor_report(
     auth = token if token is not None else resolve_github_token(runner=runner)
     if not auth:
         return (["token: missing (Tab completion needs gh auth login)"], False)
+    if not _github_token_header_safe(auth):
+        return (
+            [
+                "token: malformed",
+                "problem: GitHub token is malformed; replace or unset "
+                "GITHUB_TOKEN/GH_TOKEN, or refresh credentials with: "
+                "gh auth login",
+            ],
+            True,
+        )
     request = urllib.request.Request(
         f"{_API_ROOT}/user",
         headers={
@@ -384,6 +394,7 @@ def github_doctor_report(
             )
         return ([f"token: unknown (GitHub API HTTP {exc.code})"], False)
     except (
+        ValueError,
         http.client.HTTPException,
         urllib.error.URLError,
         TimeoutError,
@@ -665,6 +676,12 @@ def _github_get_json(
     auth = token if token is not None else resolve_github_token(runner=runner)
     if not auth:
         return None
+    if not _github_token_header_safe(auth):
+        _warn_throttled(
+            "github-token-malformed",
+            "GitHub token is malformed; replace or unset GITHUB_TOKEN/GH_TOKEN",
+        )
+        return None
     params = urllib.parse.urlencode(query or {})
     url = f"{_API_ROOT}{path}"
     if params:
@@ -695,6 +712,12 @@ def _github_get_json(
         _warn_github_rest_failure(path, status, exc, key_prefix="github-get")
         logger.debug("GitHub REST GET %s failed: %s", path, exc, exc_info=True)
         return None
+    except ValueError:
+        _warn_throttled(
+            "github-token-malformed",
+            "GitHub request rejected a malformed token",
+        )
+        return None
 
 
 def _github_get_owner_repos_json(
@@ -710,6 +733,12 @@ def _github_get_owner_repos_json(
     """GET ``/{scope}/{owner}/repos``. Returns ``(payload, was_not_found)``."""
     auth = token if token is not None else resolve_github_token(runner=runner)
     if not auth:
+        return None, False
+    if not _github_token_header_safe(auth):
+        _warn_throttled(
+            "github-token-malformed",
+            "GitHub token is malformed; replace or unset GITHUB_TOKEN/GH_TOKEN",
+        )
         return None, False
     params = urllib.parse.urlencode(query)
     path = f"/{scope}/{urllib.parse.quote(owner)}/repos?{params}"
@@ -744,6 +773,17 @@ def _github_get_owner_repos_json(
         _warn_github_rest_failure(path, None, exc, key_prefix="github-owner-repos")
         logger.debug("GitHub REST GET %s failed: %s", path, exc, exc_info=True)
         return None, False
+    except ValueError:
+        _warn_throttled(
+            "github-token-malformed",
+            "GitHub request rejected a malformed token",
+        )
+        return None, False
+
+
+def _github_token_header_safe(token: str) -> bool:
+    """True when *token* can be sent as an HTTP Authorization value."""
+    return bool(token) and all(0x21 <= ord(char) <= 0x7E for char in token)
 
 
 def list_github_orgs(
