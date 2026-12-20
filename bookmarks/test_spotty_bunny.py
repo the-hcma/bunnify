@@ -4959,6 +4959,7 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.enabled = False
         self.exits: list[int] = []
         self.controller = MagicMock(tap=object())
+        self.controller._awaiting_tap_event = False
         self.controller._last_tap_event_at = None
         self.controller._last_tap_event_persisted_at = 0.0
         self.controller._silent_tap_streak = 0
@@ -5263,6 +5264,37 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         assert health is not None
         self.assertEqual(health.tap, "silent")
         self.assertEqual(health.reinstall_failures, 1)
+
+    def test_failed_silent_rebuild_stays_silent_after_reenable(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_tap_health import read_spotty_bunny_health
+
+        self.controller._tap_started_at = time.time() - 200
+        self.controller._last_tap_event_at = None
+        with (
+            patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0),
+            patch.object(spotty_bunny_app, "_install_event_tap", return_value=False),
+        ):
+            self._check(enabled=True)
+            failed = self._check(enabled=True)
+        self.assertEqual(failed.tap, "disabled")
+        self.assertEqual(failed.reinstall_failures, 1)
+        self.assertTrue(self.controller._awaiting_tap_event)
+        enabled_states = iter((False, True))
+        with patch.object(
+            spotty_bunny_app,
+            "_event_tap_enabled",
+            side_effect=lambda _tap: next(enabled_states),
+        ):
+            spotty_bunny_app._check_event_tap_health(self.controller)
+        restored = read_spotty_bunny_health(health_dir=self.health_dir)
+        assert restored is not None
+        self.assertEqual(restored.tap, "silent")
+        self.assertEqual(restored.reinstall_failures, 1)
+        with patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=999.0):
+            idle = self._check(enabled=True)
+        self.assertEqual(idle.tap, "silent")
+        self.assertEqual(idle.reinstall_failures, 1)
 
     def test_mouse_only_activity_does_not_heal_a_quiet_tap(self) -> None:
         from app import spotty_bunny_app

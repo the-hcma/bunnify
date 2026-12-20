@@ -476,6 +476,7 @@ class SpottyBunnyController(NSObject):
         self._about_panel = None
         self._about_open = False
         self._applying_completion = False
+        self._awaiting_tap_event = False
         self._became_key = False
         self._base_url = ""
         self._completer = None
@@ -2149,8 +2150,12 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
             return
         controller._silent_tap_streak = 0
         health = read_spotty_bunny_health()
-        if health is not None and health.tap == TAP_STATE_SILENT:
+        if controller._awaiting_tap_event or (
+            health is not None and health.tap == TAP_STATE_SILENT
+        ):
             # A silent heal is not recovered until the tap delivers an event.
+            if health is None or health.tap != TAP_STATE_SILENT:
+                try_write_spotty_bunny_health(tap=TAP_STATE_SILENT)
             return
         try_write_spotty_bunny_health(tap=TAP_STATE_OK, reinstall_failures=0)
         reset_reinstall_failures()
@@ -2160,7 +2165,7 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
         raise RuntimeError("event tap health check ran without a tap")
     CGEventTapEnable(tap, True)
     if _event_tap_enabled(tap):
-        try_write_spotty_bunny_health(tap=_success_tap_state())
+        try_write_spotty_bunny_health(tap=_success_tap_state(controller))
         return
     grants_ok = not _note_grant_blocked_tap(failures=0, quiet=True)
     failures, should_exit = process_reinstall_failure(
@@ -2204,7 +2209,7 @@ def _create_event_tap_callback(
             if tap is not None:
                 CGEventTapEnable(tap, True)
                 if _event_tap_enabled(tap):
-                    try_write_spotty_bunny_health(tap=_success_tap_state())
+                    try_write_spotty_bunny_health(tap=_success_tap_state(controller))
                 else:
                     _run_on_main(
                         lambda: _reinstall_event_tap(controller, count_failure=False)
@@ -2391,6 +2396,7 @@ def _heal_silent_event_tap(controller: SpottyBunnyController) -> None:
     failures, should_exit = process_reinstall_failure(
         read_spotty_bunny_health(), grants_ok=grants_ok
     )
+    controller._awaiting_tap_event = True
     try_write_spotty_bunny_health(tap=TAP_STATE_SILENT, reinstall_failures=failures)
     if should_exit:
         blocked = _exit_after_tap_failure(failures)
@@ -2545,7 +2551,9 @@ def _record_tap_activity(controller: SpottyBunnyController, *, chord: bool) -> N
     if not (chord or first or due):
         return
     health = read_spotty_bunny_health()
-    recovered_from_silent = health is not None and health.tap == TAP_STATE_SILENT
+    recovered_from_silent = controller._awaiting_tap_event or (
+        health is not None and health.tap == TAP_STATE_SILENT
+    )
     try_write_spotty_bunny_health(
         last_chord_at=now if chord else None,
         last_event_at=now,
@@ -2554,6 +2562,7 @@ def _record_tap_activity(controller: SpottyBunnyController, *, chord: bool) -> N
         tap=TAP_STATE_OK,
     )
     if recovered_from_silent:
+        controller._awaiting_tap_event = False
         reset_reinstall_failures()
     controller._last_tap_event_persisted_at = now
 
@@ -2583,7 +2592,9 @@ def _reinstall_event_tap(
     stays marked silent until the tap delivers a real event.
     """
     prior = read_spotty_bunny_health()
-    keep_silent = prior is not None and prior.tap == TAP_STATE_SILENT
+    keep_silent = controller._awaiting_tap_event or (
+        prior is not None and prior.tap == TAP_STATE_SILENT
+    )
     try_write_spotty_bunny_health(tap=TAP_STATE_REINSTALLING)
     try:
         _teardown_event_tap(controller)
@@ -2665,9 +2676,11 @@ def _startup_event_tap(controller: SpottyBunnyController) -> bool:
         return False
 
 
-def _success_tap_state(*, requested: str = TAP_STATE_OK) -> str:
+def _success_tap_state(
+    controller: SpottyBunnyController, *, requested: str = TAP_STATE_OK
+) -> str:
     """Keep ``silent`` until the tap delivers a real event."""
-    if requested == TAP_STATE_SILENT:
+    if requested == TAP_STATE_SILENT or controller._awaiting_tap_event:
         return TAP_STATE_SILENT
     health = read_spotty_bunny_health()
     if health is not None and health.tap == TAP_STATE_SILENT:
