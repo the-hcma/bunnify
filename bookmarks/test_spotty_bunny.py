@@ -5164,6 +5164,8 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         ):
             health = self._check(enabled=True)
             health = self._check(enabled=True)
+            self.controller._silent_tap_streak = 1
+            health = self._check(enabled=True)
         self.assertEqual(reinstalls, [])
         self.assertEqual(self.controller._silent_tap_streak, 0)
         self.assertEqual(health.tap, "ok")
@@ -5648,6 +5650,55 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
             idle = self._check(enabled=True)
         self.assertEqual(idle.tap, "silent")
         self.assertTrue(self.controller._awaiting_tap_event)
+
+    def test_idle_check_keeps_a_silent_tap_suspicion(self) -> None:
+        from app import spotty_bunny_app
+
+        self.controller._tap_started_at = time.time() - 200
+        self.controller._last_tap_event_at = None
+        reinstalls: list[dict[str, object]] = []
+        with (
+            patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0),
+            patch.object(
+                spotty_bunny_app,
+                "_reinstall_event_tap",
+                side_effect=lambda *_a, **kwargs: reinstalls.append(kwargs),
+            ),
+        ):
+            self._check(enabled=True)
+        self.assertEqual(self.controller._silent_tap_streak, 1)
+        self.assertEqual(reinstalls, [])
+        self.controller._last_hid_active_at = time.time() - 61
+        with patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=999.0):
+            self._check(enabled=True)
+        self.assertEqual(self.controller._silent_tap_streak, 1)
+        with (
+            patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0),
+            patch.object(
+                spotty_bunny_app,
+                "_reinstall_event_tap",
+                side_effect=lambda *_a, **kwargs: reinstalls.append(kwargs),
+            ),
+        ):
+            health = self._check(enabled=True)
+        self.assertEqual(len(reinstalls), 1)
+        self.assertEqual(health.tap, "silent")
+
+    def test_failed_snapshot_write_still_exits_at_the_threshold(self) -> None:
+        from app import spotty_bunny_app
+
+        self.controller._tap_started_at = time.time() - 200
+        self.controller._last_tap_event_at = None
+        self.enabled = True
+        with (
+            patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0),
+            patch.object(
+                spotty_bunny_app, "try_write_spotty_bunny_health", return_value=None
+            ),
+        ):
+            for _ in range(4):
+                spotty_bunny_app._check_event_tap_health(self.controller)
+        self.assertEqual(self.exits, [3])
 
     def test_typing_earlier_in_the_check_interval_still_detects_silence(self) -> None:
         from app import spotty_bunny_app
@@ -6854,6 +6905,7 @@ class SpottyBunnyTapHealthTests(SimpleTestCase):
             self.assertEqual(health.secure_input_at, 1000.8)
             self.assertEqual(health.started_at, 999.0)
             self.assertEqual(health.updated_at, 1001.0)
+            self.assertEqual(health.pid, os.getpid())
             path = health_dir / ".spotty-bunny-health"
             if os.name != "nt":
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)

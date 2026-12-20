@@ -46,6 +46,7 @@ class SpottyBunnyHealth:
     records_events: bool = False
     secure_input_at: float | None = None
     started_at: float | None = None
+    pid: int | None = None
 
 
 def clear_spotty_bunny_health(*, health_dir: Path | None = None) -> None:
@@ -334,6 +335,7 @@ def write_spotty_bunny_health(
         started_at=started,
         tap=tap,
         updated_at=updated_at,
+        pid=os.getpid(),
     )
     path = spotty_bunny_health_path(health_dir=health_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -352,6 +354,7 @@ def _format_health(health: SpottyBunnyHealth) -> str:
         f"awaiting_tap_event: {1 if health.awaiting_tap_event else 0}",
         f"last_chord_at: {_format_optional_float(health.last_chord_at)}",
         f"last_event_at: {_format_optional_float(health.last_event_at)}",
+        f"pid: {'' if health.pid is None else health.pid}",
         f"records_events: {1 if health.records_events else 0}",
         f"reinstall_failures: {health.reinstall_failures}",
         f"secure_input_at: {_format_optional_float(health.secure_input_at)}",
@@ -382,6 +385,7 @@ def _health_from_lines(lines: list[str]) -> SpottyBunnyHealth | None:
         awaiting_tap_event=_parse_bool(fields.get("awaiting_tap_event")),
         last_chord_at=_parse_optional_float(fields.get("last_chord_at")),
         last_event_at=_parse_optional_float(fields.get("last_event_at")),
+        pid=_parse_optional_int(fields.get("pid")),
         records_events=_parse_bool(fields.get("records_events")),
         reinstall_failures=_parse_int(fields.get("reinstall_failures"), default=0),
         secure_input_at=_parse_optional_float(fields.get("secure_input_at")),
@@ -420,6 +424,15 @@ def _parse_optional_float(raw: str | None) -> float | None:
         return None
     try:
         return float(raw)
+    except ValueError:
+        return None
+
+
+def _parse_optional_int(raw: str | None) -> int | None:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return int(raw)
     except ValueError:
         return None
 

@@ -647,6 +647,36 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
             text,
         )
 
+    def test_doctor_rejects_a_health_snapshot_from_an_earlier_process(self) -> None:
+        now = time.time()
+        health = SpottyBunnyHealth(
+            last_chord_at=now - 10,
+            last_event_at=now - 10,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=now - 800,
+            tap="ok",
+            updated_at=now,
+            pid=76,
+        )
+        code, text = self._run(
+            current=NEW,
+            health=health,
+            hid_idle=2.0,
+            recorded=NEW,
+            report=_report(executable=NEW.path, updated_at=now),
+            running_executable=NEW.path,
+            running_pid=77,
+            tcc=TccStatus(True, True),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("diagnosis: problem", text)
+        self.assertIn(
+            "problem: health snapshot is from an earlier spotty-bunny process",
+            text,
+        )
+        self.assertNotIn("last_event:", text)
+
     def test_doctor_flags_silent_tap_while_keyboard_is_in_use(self) -> None:
         now = time.time()
         health = SpottyBunnyHealth(

@@ -54,6 +54,7 @@ from app.spotty_bunny_launch import (
 from app.spotty_bunny_tap_health import (
     EVENT_PERSIST_INTERVAL_S,
     TAP_STATE_SILENT,
+    SpottyBunnyHealth,
     format_activity_timestamp,
     read_spotty_bunny_health,
     tap_problem,
@@ -329,6 +330,9 @@ def doctor_agent(
     # Read the snapshot after the HID sample so a tap event that lands during
     # the idle probe is not compared against a stale last_event_at.
     health = read_spotty_bunny_health()
+    stale_health = _health_from_earlier_process(health, running_pid=running_pid)
+    if stale_health:
+        health = None
     silent_issue = None
     if running_pid is not None and not _secure_input_blocks_silent_check(
         probe_tcc, probe_secure_input
@@ -342,6 +346,9 @@ def doctor_agent(
             (sleep_fn or time.sleep)(EVENT_PERSIST_INTERVAL_S + 1.0)
             hid_idle = _check_hid_idle(probe_hid_idle, probe_tcc)
             health = read_spotty_bunny_health()
+            stale_health = _health_from_earlier_process(health, running_pid=running_pid)
+            if stale_health:
+                health = None
             # Secure Input can start during the persist wait, before the
             # overlay's 5-second poll records it on the snapshot.
             if _secure_input_blocks_silent_check(probe_tcc, probe_secure_input):
@@ -360,6 +367,7 @@ def doctor_agent(
         or stale_plist
         or tap_issue is not None
         or silent_issue is not None
+        or stale_health
         or profiles_configured
     )
     diagnosis_state = diagnosis.state
@@ -385,6 +393,12 @@ def doctor_agent(
     if stale_plist:
         healthy = False
         out(f"problem: the LaunchAgent plist is stale. Run: {COMMAND_NAME} upgrade")
+    if stale_health:
+        healthy = False
+        out(
+            "problem: health snapshot is from an earlier spotty-bunny process; "
+            "the running overlay has not published its own tap state"
+        )
     if tap_issue is not None:
         healthy = False
         out(
@@ -1163,6 +1177,18 @@ def _gui_domain(uid: int | None = None) -> str:
     if uid is None:
         uid = os.getuid() if hasattr(os, "getuid") else 0
     return f"gui/{uid}"
+
+
+def _health_from_earlier_process(
+    health: SpottyBunnyHealth | None, *, running_pid: int | None
+) -> bool:
+    """True when *health* was written by a process other than *running_pid*."""
+    return (
+        health is not None
+        and running_pid is not None
+        and health.pid is not None
+        and health.pid != running_pid
+    )
 
 
 def _is_darwin(platform: str | None) -> bool:

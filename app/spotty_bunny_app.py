@@ -255,6 +255,7 @@ from app.spotty_bunny_tap_health import (
     HID_ACTIVE_WITHIN_S,
     SECURE_INPUT_POLL_INTERVAL_S,
     TAP_HEALTH_CHECK_INTERVAL_S,
+    TAP_SILENT_AFTER_S,
     TAP_STATE_DISABLED,
     TAP_STATE_MISSING,
     TAP_STATE_OK,
@@ -2142,7 +2143,10 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
                 return
             _heal_silent_event_tap(controller)
             return
-        controller._silent_tap_streak = 0
+        # Idle is not evidence the tap recovered. Keep the suspicion until a
+        # tap event or Secure Input explains the quiet check.
+        if _event_tap_silence_explained(controller):
+            controller._silent_tap_streak = 0
         health = read_spotty_bunny_health()
         awaiting_recovery = controller._awaiting_tap_event or (
             health is not None
@@ -2210,11 +2214,10 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
         # returns.
         if written is None:
             logger.error(
-                "could not publish the disabled tap snapshot; staying up so "
-                "launchd does not inherit a healthy-looking record"
+                "could not publish the disabled tap snapshot; exiting so "
+                "launchd can restart the overlay"
             )
-        else:
-            _exit_after_tap_failure(failures)
+        _exit_after_tap_failure(failures)
     grants_still_block = (not grants_ok) or _note_grant_blocked_tap(
         failures=failures, quiet=True
     )
@@ -2401,6 +2404,22 @@ def _event_tap_silent_while_typing(controller: SpottyBunnyController) -> bool:
     return tap_silent_problem(probe, hid_idle_s=0.0, now=now) is not None
 
 
+def _event_tap_silence_explained(controller: SpottyBunnyController) -> bool:
+    """True when a quiet tap is explained by a recent event or Secure Input."""
+    if secure_event_input_enabled():
+        return True
+    now = time.time()
+    last_event = controller._last_tap_event_at
+    if last_event is not None and now - last_event <= TAP_SILENT_AFTER_S:
+        return True
+    secure_at = controller._last_secure_input_at
+    health = read_spotty_bunny_health()
+    if health is not None and health.secure_input_at is not None:
+        if secure_at is None or health.secure_input_at > secure_at:
+            secure_at = health.secure_input_at
+    return secure_at is not None and now - secure_at <= TAP_SILENT_AFTER_S
+
+
 def _exit_after_tap_failure(failures: int) -> bool:
     """Exit for KeepAlive restart, or return True when TCC grants block exit."""
     if _note_grant_blocked_tap(failures=failures):
@@ -2429,11 +2448,10 @@ def _handle_reinstall_failure(
     if should_exit:
         if written is None:
             logger.error(
-                "could not publish the failed tap snapshot; staying up so "
-                "launchd does not inherit a healthy-looking record"
+                "could not publish the failed tap snapshot; exiting so "
+                "launchd can restart the overlay"
             )
-        else:
-            _exit_after_tap_failure(failures)
+        _exit_after_tap_failure(failures)
 
 
 def _heal_silent_event_tap(controller: SpottyBunnyController) -> None:
@@ -2457,13 +2475,12 @@ def _heal_silent_event_tap(controller: SpottyBunnyController) -> None:
     if should_exit:
         if written is None:
             logger.error(
-                "could not publish the silent tap snapshot; staying up so "
-                "launchd does not inherit a healthy-looking record"
+                "could not publish the silent tap snapshot; exiting so "
+                "launchd can restart the overlay"
             )
-        else:
-            blocked = _exit_after_tap_failure(failures)
-            if not blocked:
-                return
+        blocked = _exit_after_tap_failure(failures)
+        if not blocked:
+            return
     _reinstall_event_tap(controller, count_failure=False, success_tap=TAP_STATE_SILENT)
 
 
