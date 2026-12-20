@@ -988,6 +988,10 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
         with (
             patch("app.cli.sys.platform", "linux"),
             patch("app.cli.run_status", return_value=1) as status,
+            patch(
+                "app.cli.github_doctor_report",
+                return_value=(["token: missing"], False),
+            ),
         ):
             result = CliRunner().invoke(main, ["--env-file", str(env_file), "doctor"])
         self.assertEqual(result.exit_code, 1)
@@ -999,7 +1003,13 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
 
         from app.cli import main
 
-        with patch("app.cli.run_status", side_effect=ValueError("bad config.toml")):
+        with (
+            patch("app.cli.run_status", side_effect=ValueError("bad config.toml")),
+            patch(
+                "app.cli.github_doctor_report",
+                return_value=(["token: missing"], False),
+            ),
+        ):
             result = CliRunner().invoke(main, ["doctor"])
         self.assertIn("error: bad config.toml", result.output)
         self.assertNotIsInstance(result.exception, ValueError)

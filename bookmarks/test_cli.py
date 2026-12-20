@@ -7329,6 +7329,27 @@ class KeyUsageAndCompletionTests(TestCase):
         self.assertFalse(failed)
         self.assertEqual(lines, ["token: unknown (GitHub API HTTP 500)"])
 
+    def test_github_doctor_report_keeps_http_protocol_errors_unknown(self) -> None:
+        import http.client
+
+        from app.github_complete import github_doctor_report
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                raise http.client.IncompleteRead(b"")
+
+        lines, failed = github_doctor_report(
+            token="ok", opener=lambda *_a, **_k: FakeResponse()
+        )
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: unknown (GitHub API request failed)"])
+
     def test_github_doctor_report_keeps_network_errors_unknown(self) -> None:
         import urllib.error
 

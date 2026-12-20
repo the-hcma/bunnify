@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -383,6 +384,7 @@ def github_doctor_report(
             )
         return ([f"token: unknown (GitHub API HTTP {exc.code})"], False)
     except (
+        http.client.HTTPException,
         urllib.error.URLError,
         TimeoutError,
         OSError,
