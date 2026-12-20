@@ -11,13 +11,17 @@ from pathlib import Path
 
 from app.config import data_dir
 
+EVENT_PERSIST_INTERVAL_S = 5.0
 HEALTH_FILE_NAME = ".spotty-bunny-health"
+HID_ACTIVE_WITHIN_S = 30.0
 MAX_TAP_REINSTALL_FAILURES = 3
 TAP_HEALTH_CHECK_INTERVAL_S = 60.0
+TAP_SILENT_AFTER_S = 90.0
 TAP_STATE_DISABLED = "disabled"
 TAP_STATE_MISSING = "missing"
 TAP_STATE_OK = "ok"
 TAP_STATE_REINSTALLING = "reinstalling"
+TAP_STATE_SILENT = "silent"
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +38,8 @@ class SpottyBunnyHealth:
     reinstall_failures: int
     tap: str
     updated_at: float
+    records_events: bool = False
+    started_at: float | None = None
 
 
 def clear_spotty_bunny_health(*, health_dir: Path | None = None) -> None:
@@ -133,6 +139,12 @@ def tap_problem(health: SpottyBunnyHealth | None) -> str | None:
     """
     if health is None or (health.tap == TAP_STATE_OK and not health.reinstall_failures):
         return None
+    if health.tap == TAP_STATE_SILENT:
+        return (
+            "event tap is silent while the keyboard is in use "
+            f"(reinstall_failures: {health.reinstall_failures}); "
+            "the hotkey will not work"
+        )
     if health.tap != TAP_STATE_OK:
         return (
             f"event tap is {health.tap} (reinstall_failures: "
@@ -146,13 +158,46 @@ def tap_problem(health: SpottyBunnyHealth | None) -> str | None:
     )
 
 
+def tap_silent_problem(
+    health: SpottyBunnyHealth | None,
+    *,
+    hid_idle_s: float | None,
+    now: float,
+) -> str | None:
+    """Flag a live overlay whose tap stopped seeing keys while the user types.
+
+    Only processes that record every tap event (``records_events``) are
+    checked, so an older overlay that wrote ``last_event_at`` on chords alone
+    is not reported as silent. HID idle above ``HID_ACTIVE_WITHIN_S`` means
+    the user is not typing, so a quiet tap is expected.
+    """
+    if health is None or not health.records_events:
+        return None
+    if hid_idle_s is None or hid_idle_s > HID_ACTIVE_WITHIN_S:
+        return None
+    last = health.last_event_at
+    if last is not None:
+        if now - last <= TAP_SILENT_AFTER_S:
+            return None
+    else:
+        started = health.started_at
+        if started is None or now - started <= TAP_SILENT_AFTER_S:
+            return None
+    return (
+        "event tap is silent while the keyboard is in use "
+        "(process alive, tap not delivering events); the hotkey will not work"
+    )
+
+
 def try_write_spotty_bunny_health(
     *,
     health_dir: Path | None = None,
     last_chord_at: float | None = None,
     last_event_at: float | None = None,
     previous: SpottyBunnyHealth | None = None,
+    records_events: bool | None = None,
     reinstall_failures: int | None = None,
+    started_at: float | None = None,
     tap: str,
     time_fn: Callable[[], float] | None = None,
 ) -> SpottyBunnyHealth | None:
@@ -163,7 +208,9 @@ def try_write_spotty_bunny_health(
             last_chord_at=last_chord_at,
             last_event_at=last_event_at,
             previous=previous,
+            records_events=records_events,
             reinstall_failures=reinstall_failures,
+            started_at=started_at,
             tap=tap,
             time_fn=time_fn,
         )
@@ -178,7 +225,9 @@ def write_spotty_bunny_health(
     last_chord_at: float | None = None,
     last_event_at: float | None = None,
     previous: SpottyBunnyHealth | None = None,
+    records_events: bool | None = None,
     reinstall_failures: int | None = None,
+    started_at: float | None = None,
     tap: str,
     time_fn: Callable[[], float] | None = None,
 ) -> SpottyBunnyHealth:
@@ -201,10 +250,18 @@ def write_spotty_bunny_health(
     failures = reinstall_failures
     if failures is None:
         failures = prior.reinstall_failures if prior is not None else 0
+    records = records_events
+    if records is None:
+        records = prior.records_events if prior is not None else False
+    started = started_at
+    if started is None and prior is not None:
+        started = prior.started_at
     snapshot = SpottyBunnyHealth(
         last_chord_at=chord,
         last_event_at=event,
+        records_events=records,
         reinstall_failures=failures,
+        started_at=started,
         tap=tap,
         updated_at=updated_at,
     )
@@ -223,7 +280,9 @@ def _format_health(health: SpottyBunnyHealth) -> str:
     lines = (
         f"last_chord_at: {_format_optional_float(health.last_chord_at)}",
         f"last_event_at: {_format_optional_float(health.last_event_at)}",
+        f"records_events: {1 if health.records_events else 0}",
         f"reinstall_failures: {health.reinstall_failures}",
+        f"started_at: {_format_optional_float(health.started_at)}",
         f"tap: {health.tap}",
         f"updated_at: {health.updated_at:.3f}",
     )
@@ -249,10 +308,18 @@ def _health_from_lines(lines: list[str]) -> SpottyBunnyHealth | None:
     return SpottyBunnyHealth(
         last_chord_at=_parse_optional_float(fields.get("last_chord_at")),
         last_event_at=_parse_optional_float(fields.get("last_event_at")),
+        records_events=_parse_bool(fields.get("records_events")),
         reinstall_failures=_parse_int(fields.get("reinstall_failures"), default=0),
+        started_at=_parse_optional_float(fields.get("started_at")),
         tap=tap,
         updated_at=_parse_float(fields.get("updated_at"), default=0.0),
     )
+
+
+def _parse_bool(raw: str | None) -> bool:
+    if raw is None:
+        return False
+    return raw.strip().lower() in {"1", "true", "yes"}
 
 
 def _parse_float(raw: str | None, *, default: float) -> float:

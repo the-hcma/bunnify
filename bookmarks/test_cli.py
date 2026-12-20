@@ -7206,6 +7206,72 @@ class KeyUsageAndCompletionTests(TestCase):
         self.assertEqual(names, ["bunnify"])
         self.assertEqual(calls["n"], 2)
 
+    def test_github_auth_failures_share_one_throttled_warning(self) -> None:
+        import logging
+        import urllib.error
+
+        from app.github_complete import (
+            clear_github_completion_cache,
+            list_github_orgs,
+            list_github_repos,
+        )
+
+        clear_github_completion_cache()
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                "https://api.github.com/user",
+                401,
+                "Unauthorized",
+                hdrs={},
+                fp=None,
+            )
+
+        with self.assertLogs("app.github_complete", level=logging.WARNING) as logged:
+            list_github_repos(org=None, token="t", opener=opener)
+            list_github_orgs(token="t", opener=opener)
+        auth_lines = [line for line in logged.output if "GitHub token invalid" in line]
+        self.assertEqual(len(auth_lines), 1)
+        self.assertFalse(any("GitHub REST GET" in line for line in logged.output))
+
+    def test_github_doctor_report_flags_an_invalid_token(self) -> None:
+        import urllib.error
+
+        from app.github_complete import github_doctor_report
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                "https://api.github.com/user",
+                401,
+                "Unauthorized",
+                hdrs={},
+                fp=None,
+            )
+
+        lines, failed = github_doctor_report(token="expired", opener=opener)
+        self.assertTrue(failed)
+        self.assertIn("token: invalid", lines)
+        self.assertTrue(any(line.startswith("problem:") for line in lines))
+
+    def test_github_doctor_report_accepts_a_working_token(self) -> None:
+        from app.github_complete import github_doctor_report
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                return b'{"login":"the-hcma"}'
+
+        lines, failed = github_doctor_report(
+            token="ok", opener=lambda *_a, **_k: FakeResponse()
+        )
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: ok"])
+
     def test_resolve_gh_executable_falls_back_to_bare_name(self) -> None:
         import os
         from pathlib import Path

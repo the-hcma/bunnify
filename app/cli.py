@@ -64,6 +64,7 @@ from app.github_complete import (
     ensure_github_authenticated,
     gh_install_guidance,
     gh_is_available,
+    github_doctor_report,
     suggest_param_values,
 )
 from app.interactive import (
@@ -334,6 +335,13 @@ def run_doctor(
     log("")
     log(colors.header("Server"))
     code = run_status(env_path=env_path, print_fn=log, theme=colors)
+    log("")
+    log(colors.header("GitHub"))
+    github_lines, github_failed = github_doctor_report()
+    for line in github_lines:
+        log(colors.warn(line) if line.startswith("problem:") else line)
+    if github_failed:
+        code = max(code, 1)
     log("")
     log(colors.header("Spotty Bunny"))
     if sys.platform != "darwin":

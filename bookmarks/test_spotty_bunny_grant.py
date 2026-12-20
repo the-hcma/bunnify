@@ -372,6 +372,7 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
         current: InterpreterIdentity,
         fresh_program: bool = False,
         health: SpottyBunnyHealth | None = None,
+        hid_idle: float | None = None,
         install_plist: bool = False,
         interactive: bool = False,
         plist_program: str | None = None,
@@ -459,6 +460,7 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
                     platform="darwin",
                     print_fn=lines.append,
                     probe_browser_profiles=browser_profiles,
+                    probe_hid_idle=(None if hid_idle is None else (lambda: hid_idle)),
                     probe_tcc=probe,
                     program=None if plist_program is not None else program,
                     prompt_fn=ask,
@@ -539,6 +541,7 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
         ):
             code, text = self._healthy_doctor(lambda _p: False)
         self.assertEqual(code, 1)
+        self.assertIn("diagnosis: problem", text)
         self.assertIn("problem: macOS blocks this interpreter", text)
 
     def test_doctor_ignores_report_from_another_pid(self) -> None:
@@ -593,7 +596,7 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
         gone = Path("/gone/bin/spotty-bunny")
         self.assertIn(f"spotty-bunny binary no longer exists: {gone}", text)
         self.assertIn("A replacement interpreter is available", text)
-        self.assertIn("diagnosis: ok", text)
+        self.assertIn("diagnosis: problem", text)
         self.assertIn("problem: the LaunchAgent plist is stale", text)
         self.assertEqual(self.recorded_calls, 0)
 
@@ -634,6 +637,56 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
             "(2 consecutive failed health checks)",
             text,
         )
+
+    def test_doctor_flags_silent_tap_while_keyboard_is_in_use(self) -> None:
+        now = time.time()
+        health = SpottyBunnyHealth(
+            last_chord_at=now - 4000,
+            last_event_at=now - 4000,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=now - 8000,
+            tap="ok",
+            updated_at=now,
+        )
+        code, text = self._run(
+            current=NEW,
+            health=health,
+            hid_idle=2.0,
+            recorded=NEW,
+            report=_report(executable=NEW.path, updated_at=now),
+            running_executable=NEW.path,
+            running_pid=77,
+            tcc=TccStatus(True, True),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("diagnosis: problem", text)
+        self.assertIn("problem: event tap is silent while the keyboard is in use", text)
+
+    def test_doctor_ignores_quiet_tap_when_the_keyboard_is_idle(self) -> None:
+        now = time.time()
+        health = SpottyBunnyHealth(
+            last_chord_at=now - 4000,
+            last_event_at=now - 4000,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=now - 8000,
+            tap="ok",
+            updated_at=now,
+        )
+        code, text = self._run(
+            current=NEW,
+            health=health,
+            hid_idle=120.0,
+            recorded=NEW,
+            report=_report(executable=NEW.path, updated_at=now),
+            running_executable=NEW.path,
+            running_pid=77,
+            tcc=TccStatus(True, True),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("diagnosis: ok", text)
+        self.assertNotIn("event tap is silent", text)
 
     def test_doctor_skips_tap_health_when_overlay_not_running(self) -> None:
         health = SpottyBunnyHealth(None, None, 0, "disabled", 1.0)
@@ -903,6 +956,10 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
         with (
             patch("app.cli.sys.platform", "linux"),
             patch("app.cli.run_status", return_value=0),
+            patch(
+                "app.cli.github_doctor_report",
+                return_value=(["token: missing"], False),
+            ),
         ):
             code = run_doctor(print_fn=lines.append)
         self.assertEqual(code, 0)
@@ -914,6 +971,10 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
         with (
             patch("app.cli.sys.platform", "darwin"),
             patch("app.cli.run_status", return_value=0),
+            patch(
+                "app.cli.github_doctor_report",
+                return_value=(["token: ok"], False),
+            ),
             patch("app.spotty_bunny_agent.is_agent_installed", return_value=True),
             patch("app.spotty_bunny_agent.doctor_agent", return_value=1) as doctor,
             patch("app.doctor_checks.run_links_checks", return_value=0),
@@ -928,6 +989,10 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
         with (
             patch("app.cli.sys.platform", "darwin"),
             patch("app.cli.run_status", return_value=0),
+            patch(
+                "app.cli.github_doctor_report",
+                return_value=(["token: ok"], False),
+            ),
             patch("app.spotty_bunny_agent.is_agent_installed", return_value=False),
             patch(
                 "app.spotty_bunny_launch.spotty_bunny_is_running", return_value=False
@@ -946,6 +1011,10 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
         with (
             patch("app.cli.sys.platform", "darwin"),
             patch("app.cli.run_status", return_value=0),
+            patch(
+                "app.cli.github_doctor_report",
+                return_value=(["token: ok"], False),
+            ),
             patch("app.spotty_bunny_agent.is_agent_installed", return_value=False),
             patch(
                 "app.spotty_bunny_launch.spotty_bunny_is_running", return_value=False
@@ -964,9 +1033,38 @@ class BunnifyDoctorCommandTests(SimpleTestCase):
         with (
             patch("app.cli.sys.platform", "linux"),
             patch("app.cli.run_status", return_value=0) as status,
+            patch(
+                "app.cli.github_doctor_report",
+                return_value=(["token: missing"], False),
+            ),
         ):
             run_doctor(env_path=env_path, print_fn=lambda _l: None)
         self.assertEqual(status.call_args.kwargs["env_path"], env_path)
+
+    def test_run_doctor_fails_when_github_token_is_invalid(self) -> None:
+        from app.cli import run_doctor
+
+        lines: list[str] = []
+        with (
+            patch("app.cli.sys.platform", "linux"),
+            patch("app.cli.run_status", return_value=0),
+            patch(
+                "app.cli.github_doctor_report",
+                return_value=(
+                    [
+                        "token: invalid",
+                        "problem: GitHub token invalid; refresh credentials "
+                        "with: gh auth login",
+                    ],
+                    True,
+                ),
+            ),
+        ):
+            code = run_doctor(print_fn=lines.append)
+        text = "\n".join(lines)
+        self.assertEqual(code, 1)
+        self.assertIn("GitHub", text)
+        self.assertIn("problem: GitHub token invalid", text)
 
 
 @macos_only(pyobjc_available(), "needs macOS with PyObjC")

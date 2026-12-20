@@ -37,6 +37,8 @@ _PR_PARAM_NAMES = frozenset(
 )
 _ISSUE_PARAM_NAMES = frozenset({"issue", "issue_id", "issue_num", "issue_number"})
 _API_ROOT = "https://api.github.com"
+_AUTH_FAILURE_STATUSES = frozenset({401, 403})
+_AUTH_WARN_THROTTLE_SECONDS = 900.0
 _UNSET = object()
 _WARN_THROTTLE_SECONDS = 60.0
 
@@ -87,14 +89,45 @@ def _cache_set(key: str, values: list[str]) -> None:
         _cache[key] = (time.monotonic() + _CACHE_TTL_SECONDS, list(values))
 
 
-def _warn_throttled(key: str, message: str, *args: object) -> None:
+def _warn_github_rest_failure(
+    path: str,
+    status: object,
+    exc: BaseException,
+    *,
+    key_prefix: str,
+) -> None:
+    """Log a GitHub REST failure, collapsing 401/403 into one auth warning."""
+    if status in _AUTH_FAILURE_STATUSES:
+        _warn_throttled(
+            f"github-auth:{status}",
+            "GitHub token invalid (HTTP %s); refresh credentials with: gh auth login",
+            status,
+            window_s=_AUTH_WARN_THROTTLE_SECONDS,
+        )
+        return
+    suffix = f":{status}" if status is not None else ""
+    _warn_throttled(
+        f"{key_prefix}:{path}{suffix}",
+        "GitHub REST GET %s failed: %s",
+        path,
+        exc,
+    )
+
+
+def _warn_throttled(
+    key: str,
+    message: str,
+    *args: object,
+    window_s: float | None = None,
+) -> None:
     """Emit ``logger.warning`` at most once per key within the throttle window."""
     now = time.monotonic()
+    window = _WARN_THROTTLE_SECONDS if window_s is None else window_s
     with _cache_lock:
         expires_at = _warn_throttle.get(key)
         if expires_at is not None and now < expires_at:
             return
-        _warn_throttle[key] = now + _WARN_THROTTLE_SECONDS
+        _warn_throttle[key] = now + window
     logger.warning(message, *args)
 
 
@@ -283,6 +316,55 @@ def github_completion_unavailable_message(
     if not gh_is_available():
         return gh_install_guidance()
     return GITHUB_AUTH_NEEDED_MESSAGE
+
+
+def github_doctor_report(
+    *,
+    opener: Any | None = None,
+    runner: GhRunner | None = None,
+    timeout: float = _DEFAULT_TIMEOUT_SECONDS,
+    token: str | None = None,
+) -> tuple[list[str], bool]:
+    """Return doctor lines for GitHub Tab-completion auth, and whether it failed.
+
+    A missing token is reported as a hint (completion is optional). A present
+    token that GitHub rejects with 401/403 is a problem: doctor exits non-zero.
+    """
+    auth = token if token is not None else resolve_github_token(runner=runner)
+    if not auth:
+        return (["token: missing (Tab completion needs gh auth login)"], False)
+    request = urllib.request.Request(
+        f"{_API_ROOT}/user",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {auth}",
+            "User-Agent": "bunnify-cli",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+        method="GET",
+    )
+    open_url = opener or urllib.request.urlopen
+    try:
+        with open_url(request, timeout=timeout) as response:
+            response.read()
+        return (["token: ok"], False)
+    except urllib.error.HTTPError as exc:
+        if exc.code in _AUTH_FAILURE_STATUSES:
+            return (
+                [
+                    "token: invalid",
+                    "problem: GitHub token invalid; refresh credentials with: "
+                    "gh auth login",
+                ],
+                True,
+            )
+        return ([f"token: unknown (GitHub API HTTP {exc.code})"], False)
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+    ):
+        return (["token: unknown (GitHub API request failed)"], False)
 
 
 def github_token_from_environ(
@@ -585,12 +667,7 @@ def _github_get_json(
         OSError,
     ) as exc:
         status = getattr(exc, "code", None)
-        _warn_throttled(
-            f"github-get:{path}:{status}",
-            "GitHub REST GET %s failed: %s",
-            path,
-            exc,
-        )
+        _warn_github_rest_failure(path, status, exc, key_prefix="github-get")
         logger.debug("GitHub REST GET %s failed: %s", path, exc, exc_info=True)
         return None
 
@@ -630,12 +707,7 @@ def _github_get_owner_repos_json(
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None, True
-        _warn_throttled(
-            f"github-owner-repos:{path}:{exc.code}",
-            "GitHub REST GET %s failed: %s",
-            path,
-            exc,
-        )
+        _warn_github_rest_failure(path, exc.code, exc, key_prefix="github-owner-repos")
         logger.debug("GitHub REST GET %s failed: %s", path, exc, exc_info=True)
         return None, False
     except (
@@ -644,12 +716,7 @@ def _github_get_owner_repos_json(
         json.JSONDecodeError,
         OSError,
     ) as exc:
-        _warn_throttled(
-            f"github-owner-repos:{path}",
-            "GitHub REST GET %s failed: %s",
-            path,
-            exc,
-        )
+        _warn_github_rest_failure(path, None, exc, key_prefix="github-owner-repos")
         logger.debug("GitHub REST GET %s failed: %s", path, exc, exc_info=True)
         return None, False
 

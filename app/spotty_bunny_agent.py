@@ -54,6 +54,7 @@ from app.spotty_bunny_tap_health import (
     format_activity_timestamp,
     read_spotty_bunny_health,
     tap_problem,
+    tap_silent_problem,
 )
 from app.url_handler_app import (
     LinkHandlerError,
@@ -185,6 +186,7 @@ def doctor_agent(
     print_err: Callable[[str], None] | None = None,
     print_fn: Callable[[str], None] | None = None,
     probe_browser_profiles: Callable[[Path], bool | None] | None = None,
+    probe_hid_idle: Callable[[], float | None] | None = None,
     probe_tcc: TccFn | None = None,
     program: Path | None = None,
     prompt_fn: Callable[[str], str] | None = None,
@@ -316,11 +318,35 @@ def doctor_agent(
     )
     if profiles_state is not None:
         out(f"browser_profiles: {profiles_state}")
+    health = read_spotty_bunny_health()
+    if health is not None:
+        out(f"last_event: {format_activity_timestamp(health.last_event_at)}")
+        out(f"last_chord: {format_activity_timestamp(health.last_chord_at)}")
+    hid_idle = (
+        _check_hid_idle(probe_hid_idle, probe_tcc) if running_pid is not None else None
+    )
+    tap_issue = tap_problem(health) if running_pid is not None else None
+    silent_issue = (
+        tap_silent_problem(health, hid_idle_s=hid_idle, now=time.time())
+        if running_pid is not None
+        else None
+    )
+    profiles_configured = profiles_state == "no" and _default_profile_configured()
+    extra_problem = bool(
+        stale_running
+        or stale_plist
+        or tap_issue is not None
+        or silent_issue is not None
+        or profiles_configured
+    )
+    diagnosis_state = diagnosis.state
+    if diagnosis.healthy and extra_problem:
+        diagnosis_state = "problem"
     out(
         "authorized_interpreter: "
         + (recorded.label() if recorded is not None else "not recorded")
     )
-    out(f"diagnosis: {diagnosis.state}")
+    out(f"diagnosis: {diagnosis_state}")
     for line in diagnosis.lines:
         out(line)
     healthy = diagnosis.healthy
@@ -336,21 +362,28 @@ def doctor_agent(
     if stale_plist:
         healthy = False
         out(f"problem: the LaunchAgent plist is stale. Run: {COMMAND_NAME} upgrade")
-    problem = tap_problem(read_spotty_bunny_health())
-    if running_pid is not None and problem is not None:
+    if tap_issue is not None:
         healthy = False
         out(
-            f"problem: {problem}. Restart spotty-bunny (launchd relaunches it) "
+            f"problem: {tap_issue}. Restart spotty-bunny (launchd relaunches it) "
+            "and, if it persists, re-authorize the interpreter above."
+        )
+    if silent_issue is not None and tap_issue is None:
+        healthy = False
+        out(
+            f"problem: {silent_issue}. Restart spotty-bunny (launchd relaunches it) "
             "and, if it persists, re-authorize the interpreter above."
         )
     profiles_failed = False
     if profiles_state == "no":
-        configured = _default_profile_configured()
+        configured = profiles_configured
         for line in _browser_profiles_lines(interpreter, configured=configured):
             out(line)
         if configured:
             healthy = False
             profiles_failed = True
+    if extra_problem:
+        healthy = False
     if tcc.ok or not _is_interactive():
         return 0 if healthy else 1
     repaired = _fix_tcc_from_doctor(
@@ -851,6 +884,7 @@ def status_agent(
     else:
         out(f"tap: {health.tap}")
         out(f"reinstall_failures: {health.reinstall_failures}")
+        out(f"last_event: {format_activity_timestamp(health.last_event_at)}")
         out(f"last_chord: {format_activity_timestamp(health.last_chord_at)}")
     problem = tap_problem(health) if health is not None else "tap state unknown"
     if running and health is not None and problem is not None:
@@ -1338,6 +1372,24 @@ def _check_browser_profiles(
     return "n/a" if state is None else ("yes" if state else "no")
 
 
+def _check_hid_idle(
+    probe: Callable[[], float | None] | None,
+    probe_tcc: TccFn | None,
+) -> float | None:
+    """HID idle seconds, or ``None`` when not probed.
+
+    Tests inject a TCC probe and stay offline, matching the browser-profile
+    check: a real HID read only runs when neither probe is injected.
+    """
+    if probe is None and probe_tcc is not None:
+        return None
+    run = probe if probe is not None else _probe_hid_idle_seconds
+    try:
+        return run()
+    except OSError:
+        return None
+
+
 def _default_profile_browser() -> str | None:
     """The browser the configured default profile lives in, if it can be told.
 
@@ -1418,6 +1470,26 @@ def warn_if_browser_profiles_blocked(
         probe=probe_browser_profiles,
         probe_tcc=None,
     )
+
+
+def _probe_hid_idle_seconds() -> float | None:
+    """Seconds since the last HID input event, or ``None`` when unavailable."""
+    try:
+        from Quartz import (
+            CGEventSourceSecondsSinceLastEventType,
+            kCGAnyInputEventType,
+            kCGEventSourceStateHIDSystemState,
+        )
+    except ImportError:
+        return None
+    try:
+        return float(
+            CGEventSourceSecondsSinceLastEventType(
+                kCGEventSourceStateHIDSystemState, kCGAnyInputEventType
+            )
+        )
+    except OSError, TypeError, ValueError:
+        return None
 
 
 def _probe_tcc(interpreter: Path) -> TccStatus:
