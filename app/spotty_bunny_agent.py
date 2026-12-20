@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
@@ -51,9 +52,13 @@ from app.spotty_bunny_launch import (
     stop_spotty_bunny,
 )
 from app.spotty_bunny_tap_health import (
+    EVENT_PERSIST_INTERVAL_S,
+    TAP_STATE_SILENT,
+    SpottyBunnyHealth,
     format_activity_timestamp,
     read_spotty_bunny_health,
     tap_problem,
+    tap_silent_problem,
 )
 from app.url_handler_app import (
     LinkHandlerError,
@@ -185,10 +190,13 @@ def doctor_agent(
     print_err: Callable[[str], None] | None = None,
     print_fn: Callable[[str], None] | None = None,
     probe_browser_profiles: Callable[[Path], bool | None] | None = None,
+    probe_hid_idle: Callable[[], float | None] | None = None,
+    probe_secure_input: Callable[[], bool] | None = None,
     probe_tcc: TccFn | None = None,
     program: Path | None = None,
     prompt_fn: Callable[[str], str] | None = None,
     request_tcc: TccFn | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
 ) -> int:
     """Diagnose why the hotkey may not work; offer to walk through the fix.
 
@@ -300,6 +308,97 @@ def doctor_agent(
         input_monitoring=tcc.input_monitoring,
         recorded=recorded,
     )
+    profiles_state = _check_browser_profiles(
+        interpreter, probe=probe_browser_profiles, probe_tcc=probe_tcc
+    )
+    hid_idle = (
+        _check_hid_idle(probe_hid_idle, probe_tcc) if running_pid is not None else None
+    )
+    # Read the snapshot after the HID sample so a tap event that lands during
+    # the idle probe is not compared against a stale last_event_at.
+    health = read_spotty_bunny_health()
+    stale_health = _health_from_earlier_process(health, running_pid=running_pid)
+    if stale_health:
+        health = None
+    silent_issue = None
+    if running_pid is not None and not _secure_input_blocks_silent_check(
+        probe_tcc, probe_secure_input
+    ):
+        silent_issue = tap_silent_problem(health, hid_idle_s=hid_idle, now=time.time())
+        # Ordinary keys are persisted on a 5-second timer. A snapshot read
+        # just after typing resumes can still hold the previous idle event,
+        # including a tap the overlay has already marked silent.
+        snapshot_silent = health is not None and health.tap == TAP_STATE_SILENT
+        if silent_issue is not None or snapshot_silent:
+            (sleep_fn or time.sleep)(EVENT_PERSIST_INTERVAL_S + 1.0)
+            # launchd can replace the overlay during that wait. The pid sampled
+            # before the wait must not discard the successor's snapshot.
+            resampled_pid = _running_agent_pid()
+            if resampled_pid != running_pid:
+                running_pid = resampled_pid
+                running_executable = (
+                    process_executable(running_pid) if running_pid is not None else None
+                )
+                stale_running = (
+                    diagnose_running_agent(
+                        current=current,
+                        executable=running_executable,
+                        pid=running_pid,
+                    )
+                    if running_pid is not None
+                    else ()
+                )
+                report = read_runtime_grant()
+                rejection = (
+                    runtime_grant_rejection(report, pid=running_pid)
+                    if running_pid is not None and not stale_running
+                    else None
+                )
+                agent_report = (
+                    report
+                    if running_pid is not None
+                    and not stale_running
+                    and rejection is None
+                    else None
+                )
+                if agent_report is not None:
+                    tcc = TccStatus(
+                        accessibility=agent_report.accessibility,
+                        input_monitoring=agent_report.input_monitoring,
+                    )
+                else:
+                    try:
+                        tcc = (probe_tcc or _probe_tcc)(interpreter)
+                    except ImportError:
+                        err(MACOS_EXTRA_HINT)
+                        return 1
+                    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                        out(f"problem: could not verify TCC for {interpreter}: {exc}")
+                        return 1
+                diagnosis = diagnose_grant(
+                    accessibility=tcc.accessibility,
+                    agent_installed=installed,
+                    current=current,
+                    input_monitoring=tcc.input_monitoring,
+                    recorded=recorded,
+                )
+            hid_idle = (
+                _check_hid_idle(probe_hid_idle, probe_tcc)
+                if running_pid is not None
+                else None
+            )
+            health = read_spotty_bunny_health()
+            stale_health = _health_from_earlier_process(health, running_pid=running_pid)
+            if stale_health:
+                health = None
+            # Secure Input can start during the persist wait, before the
+            # overlay's 5-second poll records it on the snapshot.
+            if _secure_input_blocks_silent_check(probe_tcc, probe_secure_input):
+                silent_issue = None
+            else:
+                silent_issue = tap_silent_problem(
+                    health, hid_idle_s=hid_idle, now=time.time()
+                )
     out(f"interpreter: {current.label()}")
     if running_executable is not None:
         out(f"running_executable: {running_executable} (pid {running_pid})")
@@ -311,16 +410,29 @@ def doctor_agent(
     out(f"permissions_source: {source}")
     out(f"accessibility: {'yes' if tcc.accessibility else 'no'}")
     out(f"input_monitoring: {'yes' if tcc.input_monitoring else 'no'}")
-    profiles_state = _check_browser_profiles(
-        interpreter, probe=probe_browser_profiles, probe_tcc=probe_tcc
-    )
     if profiles_state is not None:
         out(f"browser_profiles: {profiles_state}")
+    if health is not None:
+        out(f"last_event: {format_activity_timestamp(health.last_event_at)}")
+        out(f"last_chord: {format_activity_timestamp(health.last_chord_at)}")
+    tap_issue = tap_problem(health) if running_pid is not None else None
+    profiles_configured = profiles_state == "no" and _default_profile_configured()
+    extra_problem = bool(
+        stale_running
+        or stale_plist
+        or tap_issue is not None
+        or silent_issue is not None
+        or stale_health
+        or profiles_configured
+    )
+    diagnosis_state = diagnosis.state
+    if diagnosis.healthy and extra_problem:
+        diagnosis_state = "problem"
     out(
         "authorized_interpreter: "
         + (recorded.label() if recorded is not None else "not recorded")
     )
-    out(f"diagnosis: {diagnosis.state}")
+    out(f"diagnosis: {diagnosis_state}")
     for line in diagnosis.lines:
         out(line)
     healthy = diagnosis.healthy
@@ -336,21 +448,34 @@ def doctor_agent(
     if stale_plist:
         healthy = False
         out(f"problem: the LaunchAgent plist is stale. Run: {COMMAND_NAME} upgrade")
-    problem = tap_problem(read_spotty_bunny_health())
-    if running_pid is not None and problem is not None:
+    if stale_health:
         healthy = False
         out(
-            f"problem: {problem}. Restart spotty-bunny (launchd relaunches it) "
+            "problem: health snapshot is from an earlier spotty-bunny process; "
+            "the running overlay has not published its own tap state"
+        )
+    if tap_issue is not None:
+        healthy = False
+        out(
+            f"problem: {tap_issue}. Restart spotty-bunny (launchd relaunches it) "
+            "and, if it persists, re-authorize the interpreter above."
+        )
+    if silent_issue is not None and (tap_issue is None or "silent" not in tap_issue):
+        healthy = False
+        out(
+            f"problem: {silent_issue}. Restart spotty-bunny (launchd relaunches it) "
             "and, if it persists, re-authorize the interpreter above."
         )
     profiles_failed = False
     if profiles_state == "no":
-        configured = _default_profile_configured()
+        configured = profiles_configured
         for line in _browser_profiles_lines(interpreter, configured=configured):
             out(line)
         if configured:
             healthy = False
             profiles_failed = True
+    if extra_problem:
+        healthy = False
     if tcc.ok or not _is_interactive():
         return 0 if healthy else 1
     repaired = _fix_tcc_from_doctor(
@@ -851,6 +976,7 @@ def status_agent(
     else:
         out(f"tap: {health.tap}")
         out(f"reinstall_failures: {health.reinstall_failures}")
+        out(f"last_event: {format_activity_timestamp(health.last_event_at)}")
         out(f"last_chord: {format_activity_timestamp(health.last_chord_at)}")
     problem = tap_problem(health) if health is not None else "tap state unknown"
     if running and health is not None and problem is not None:
@@ -1108,6 +1234,18 @@ def _gui_domain(uid: int | None = None) -> str:
     return f"gui/{uid}"
 
 
+def _health_from_earlier_process(
+    health: SpottyBunnyHealth | None, *, running_pid: int | None
+) -> bool:
+    """True when *health* was written by a process other than *running_pid*."""
+    return (
+        health is not None
+        and running_pid is not None
+        and health.pid is not None
+        and health.pid != running_pid
+    )
+
+
 def _is_darwin(platform: str | None) -> bool:
     return (sys.platform if platform is None else platform) == "darwin"
 
@@ -1338,6 +1476,24 @@ def _check_browser_profiles(
     return "n/a" if state is None else ("yes" if state else "no")
 
 
+def _check_hid_idle(
+    probe: Callable[[], float | None] | None,
+    probe_tcc: TccFn | None,
+) -> float | None:
+    """HID idle seconds, or ``None`` when not probed.
+
+    Tests inject a TCC probe and stay offline, matching the browser-profile
+    check: a real HID read only runs when neither probe is injected.
+    """
+    if probe is None and probe_tcc is not None:
+        return None
+    run = probe if probe is not None else _probe_hid_idle_seconds
+    try:
+        return run()
+    except OSError:
+        return None
+
+
 def _default_profile_browser() -> str | None:
     """The browser the configured default profile lives in, if it can be told.
 
@@ -1417,6 +1573,26 @@ def warn_if_browser_profiles_blocked(
         err=print_err or _print_err,
         probe=probe_browser_profiles,
         probe_tcc=None,
+    )
+
+
+def _probe_hid_idle_seconds() -> float | None:
+    """Seconds since the last HID keyboard event, or ``None`` when unavailable."""
+    try:
+        quartz = importlib.import_module("Quartz")
+    except ImportError:
+        return None
+    from app.spotty_bunny_tap_health import keyboard_idle_seconds
+
+    return keyboard_idle_seconds(
+        lambda event_type: quartz.CGEventSourceSecondsSinceLastEventType(
+            quartz.kCGEventSourceStateHIDSystemState, event_type
+        ),
+        (
+            int(quartz.kCGEventFlagsChanged),
+            int(quartz.kCGEventKeyDown),
+            int(quartz.kCGEventKeyUp),
+        ),
     )
 
 
@@ -1803,6 +1979,25 @@ def _probe_tcc_for_status(
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         err(f"{COMMAND_NAME}: could not verify TCC for {interpreter}: {exc}")
         return None
+
+
+def _secure_input_blocks_silent_check(
+    probe_tcc: TccFn | None,
+    probe_secure_input: Callable[[], bool] | None,
+) -> bool:
+    """Skip the silent-tap check while Secure Input hides keys from the tap.
+
+    Tests inject a TCC probe and stay offline, matching the HID idle check.
+    ``probe_secure_input`` lets a test exercise the Secure Input skip without
+    calling Carbon.
+    """
+    if probe_secure_input is not None:
+        return bool(probe_secure_input())
+    if probe_tcc is not None:
+        return False
+    from app.spotty_bunny_tap_health import secure_event_input_enabled
+
+    return secure_event_input_enabled()
 
 
 def _shell_exec_python_from_wrapper(raw: str) -> Path | None:

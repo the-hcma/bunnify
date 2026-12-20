@@ -7206,6 +7206,507 @@ class KeyUsageAndCompletionTests(TestCase):
         self.assertEqual(names, ["bunnify"])
         self.assertEqual(calls["n"], 2)
 
+    def test_github_auth_failures_share_one_throttled_warning(self) -> None:
+        import logging
+        import urllib.error
+
+        from app.github_complete import (
+            clear_github_completion_cache,
+            list_github_orgs,
+            list_github_repos,
+        )
+
+        clear_github_completion_cache()
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                "https://api.github.com/user",
+                401,
+                "Unauthorized",
+                hdrs={},
+                fp=None,
+            )
+
+        with self.assertLogs("app.github_complete", level=logging.WARNING) as logged:
+            list_github_repos(org=None, token="t", opener=opener)
+            list_github_orgs(token="t", opener=opener)
+        auth_lines = [line for line in logged.output if "GitHub token invalid" in line]
+        self.assertEqual(len(auth_lines), 1)
+        self.assertFalse(any("GitHub REST GET" in line for line in logged.output))
+
+    def test_github_forbidden_failures_share_one_throttled_warning(self) -> None:
+        import logging
+        import urllib.error
+
+        from app.github_complete import (
+            clear_github_completion_cache,
+            list_github_orgs,
+            list_github_repos,
+        )
+
+        clear_github_completion_cache()
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                "https://api.github.com/user",
+                403,
+                "Forbidden",
+                hdrs={},
+                fp=None,
+            )
+
+        with self.assertLogs("app.github_complete", level=logging.WARNING) as logged:
+            list_github_repos(org=None, token="t", opener=opener)
+            list_github_orgs(token="t", opener=opener)
+        forbidden = [
+            line for line in logged.output if "GitHub request forbidden" in line
+        ]
+        self.assertEqual(len(forbidden), 1)
+        self.assertFalse(any("GitHub token invalid" in line for line in logged.output))
+        self.assertFalse(any("GitHub REST GET" in line for line in logged.output))
+
+    def test_github_doctor_report_keeps_a_malformed_token_out_of_the_diagnostic(
+        self,
+    ) -> None:
+        from app.github_complete import github_doctor_report
+
+        dummy = "dummy-secret\nleak"
+        calls = {"n": 0}
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            calls["n"] += 1
+            raise AssertionError("malformed token must not be sent")
+
+        lines, failed = github_doctor_report(token=dummy, opener=opener)
+        self.assertTrue(failed)
+        self.assertEqual(calls["n"], 0)
+        self.assertIn("token: malformed", lines)
+        self.assertTrue(any(line.startswith("problem:") for line in lines))
+        self.assertFalse(any(dummy in line or "dummy-secret" in line for line in lines))
+
+    def test_github_doctor_report_hides_a_value_error_that_quotes_the_token(
+        self,
+    ) -> None:
+        from app.github_complete import github_doctor_report
+
+        dummy = "dummy-secret"
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise ValueError(f"Invalid header value {dummy}")
+
+        lines, failed = github_doctor_report(token="ok", opener=opener)
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: unknown (GitHub API request failed)"])
+        self.assertFalse(any(dummy in line for line in lines))
+
+    def test_github_completion_does_not_log_a_malformed_token(self) -> None:
+        import logging
+
+        from app import github_complete
+        from app.github_complete import (
+            clear_github_completion_cache,
+            list_github_orgs,
+        )
+
+        clear_github_completion_cache()
+        github_complete._warn_throttle.clear()
+        dummy = "dummy-secret\nleak"
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise AssertionError("malformed token must not be sent")
+
+        with self.assertLogs("app.github_complete", level=logging.WARNING) as logged:
+            names = list_github_orgs(token=dummy, opener=opener, force_refresh=True)
+        self.assertEqual(names, [])
+        self.assertTrue(any("malformed" in line for line in logged.output))
+        self.assertFalse(
+            any(dummy in line or "dummy-secret" in line for line in logged.output)
+        )
+
+    def test_github_completion_does_not_call_a_bad_response_a_malformed_token(
+        self,
+    ) -> None:
+        import logging
+
+        from app import github_complete
+        from app.github_complete import (
+            clear_github_completion_cache,
+            list_github_orgs,
+        )
+
+        clear_github_completion_cache()
+        github_complete._warn_throttle.clear()
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                return b"\xff"
+
+        with self.assertLogs("app.github_complete", level=logging.WARNING) as logged:
+            names = list_github_orgs(
+                token="ok", opener=lambda *_a, **_k: FakeResponse(), force_refresh=True
+            )
+        self.assertEqual(names, [])
+        self.assertTrue(any("GitHub REST GET" in line for line in logged.output))
+        self.assertFalse(any("malformed" in line for line in logged.output))
+
+    def test_github_doctor_report_flags_an_invalid_token(self) -> None:
+        import urllib.error
+
+        from app.github_complete import github_doctor_report
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                "https://api.github.com/user",
+                401,
+                "Unauthorized",
+                hdrs={},
+                fp=None,
+            )
+
+        lines, failed = github_doctor_report(token="expired", opener=opener)
+        self.assertTrue(failed)
+        self.assertIn("token: invalid", lines)
+        self.assertTrue(any(line.startswith("problem:") for line in lines))
+
+    def test_github_doctor_report_treats_403_as_forbidden_not_invalid(self) -> None:
+        import urllib.error
+
+        from app.github_complete import github_doctor_report
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                "https://api.github.com/user",
+                403,
+                "Forbidden",
+                hdrs={},
+                fp=None,
+            )
+
+        lines, failed = github_doctor_report(token="scoped", opener=opener)
+        self.assertTrue(failed)
+        self.assertIn("token: forbidden", lines)
+        self.assertTrue(any("HTTP 403" in line for line in lines))
+        self.assertFalse(any("gh auth login" in line for line in lines))
+
+    def test_github_doctor_report_hints_when_the_token_is_missing(self) -> None:
+        from app.github_complete import github_doctor_report
+
+        lines, failed = github_doctor_report(token="", opener=lambda *_a, **_k: None)
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: missing (Tab completion needs gh auth login)"])
+
+    def test_github_doctor_report_keeps_other_http_errors_unknown(self) -> None:
+        import urllib.error
+
+        from app.github_complete import github_doctor_report
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                "https://api.github.com/user",
+                500,
+                "Server Error",
+                hdrs={},
+                fp=None,
+            )
+
+        lines, failed = github_doctor_report(token="ok", opener=opener)
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: unknown (GitHub API HTTP 500)"])
+
+    def test_github_doctor_report_keeps_http_protocol_errors_unknown(self) -> None:
+        import http.client
+
+        from app.github_complete import github_doctor_report
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                raise http.client.IncompleteRead(b"")
+
+        lines, failed = github_doctor_report(
+            token="ok", opener=lambda *_a, **_k: FakeResponse()
+        )
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: unknown (GitHub API request failed)"])
+
+    def test_github_doctor_report_keeps_network_errors_unknown(self) -> None:
+        import urllib.error
+
+        from app.github_complete import github_doctor_report
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise urllib.error.URLError("offline")
+
+        lines, failed = github_doctor_report(token="ok", opener=opener)
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: unknown (GitHub API request failed)"])
+
+    def test_github_doctor_report_flags_org_forbidden_after_user_ok(self) -> None:
+        import urllib.error
+
+        from app.github_complete import github_doctor_report
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                return b"{}"
+
+        def opener(request, timeout=0):  # noqa: ARG001
+            if request.full_url.endswith("/user/orgs"):
+                raise urllib.error.HTTPError(
+                    request.full_url,
+                    403,
+                    "Forbidden",
+                    hdrs={},
+                    fp=None,
+                )
+            return FakeResponse()
+
+        lines, failed = github_doctor_report(token="ok", opener=opener)
+        self.assertTrue(failed)
+        self.assertIn("token: forbidden", lines)
+
+    def test_github_doctor_report_is_quiet_when_the_token_is_missing(self) -> None:
+        import logging
+        import subprocess
+
+        from app.github_complete import (
+            clear_github_completion_cache,
+            github_doctor_report,
+        )
+
+        clear_github_completion_cache()
+
+        def gh_runner(*, args, **_kwargs):
+            return subprocess.CompletedProcess(
+                args=list(args), returncode=1, stdout="", stderr="logged out"
+            )
+
+        with patch.dict(
+            "os.environ", {"GITHUB_TOKEN": "", "GH_TOKEN": ""}, clear=False
+        ):
+            with patch("app.github_complete.github_token_from_gh", return_value=None):
+                with self.assertNoLogs("app.github_complete", level=logging.WARNING):
+                    lines, failed = github_doctor_report(
+                        runner=gh_runner, opener=lambda *_a, **_k: None
+                    )
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: missing (Tab completion needs gh auth login)"])
+        clear_github_completion_cache()
+
+    def test_github_doctor_report_flags_a_shell_token_the_overlay_cannot_see(
+        self,
+    ) -> None:
+        import subprocess
+
+        from app import github_complete
+        from app.github_complete import (
+            clear_github_completion_cache,
+            github_doctor_report,
+        )
+
+        clear_github_completion_cache()
+        seen_env: dict[str, str] | None = None
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                return b"{}"
+
+        def gh_runner(*, args, env=None, **_kwargs):
+            nonlocal seen_env
+            seen_env = {} if env is None else dict(env)
+            return subprocess.CompletedProcess(
+                args=list(args), returncode=1, stdout="", stderr="logged out"
+            )
+
+        with (
+            patch.object(github_complete.sys, "platform", "darwin"),
+            patch.dict(
+                "os.environ",
+                {
+                    "GH_CONFIG_DIR": "/tmp/shell-gh",
+                    "GITHUB_TOKEN": "shell-token",
+                    "GH_TOKEN": "",
+                    "PATH": "/custom/bin:/usr/bin",
+                },
+                clear=False,
+            ),
+        ):
+            lines, failed = github_doctor_report(
+                overlay_credentials=True,
+                runner=gh_runner,
+                opener=lambda *_a, **_k: FakeResponse(),
+            )
+        self.assertTrue(failed)
+        self.assertIn("shell token: ok", lines)
+        self.assertTrue(any("does not inherit" in line for line in lines))
+        self.assertIsNotNone(seen_env)
+        assert seen_env is not None
+        self.assertNotIn("GH_CONFIG_DIR", seen_env)
+        self.assertNotIn("GITHUB_TOKEN", seen_env)
+        self.assertNotIn("GH_TOKEN", seen_env)
+        from pathlib import Path
+
+        from app.spotty_bunny_agent import launchd_path_for_home
+
+        self.assertEqual(seen_env.get("PATH"), launchd_path_for_home(Path.home()))
+        clear_github_completion_cache()
+
+    def test_github_doctor_report_checks_the_shell_gh_login_in_overlay_mode(
+        self,
+    ) -> None:
+        import subprocess
+
+        from app import github_complete
+        from app.github_complete import (
+            clear_github_completion_cache,
+            github_doctor_report,
+        )
+
+        clear_github_completion_cache()
+
+        class FakeResponse:
+            def __init__(self, status: int) -> None:
+                self.status = status
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                return b"{}"
+
+        def gh_runner(*, args, env=None, **_kwargs):
+            token = "overlay-token" if env is not None else "shell-token"
+            return subprocess.CompletedProcess(
+                args=list(args), returncode=0, stdout=f"{token}\n", stderr=""
+            )
+
+        import urllib.error
+
+        def opener(request, **_kwargs):
+            header = request.get_header("Authorization")
+            if header == "Bearer shell-token":
+                raise urllib.error.HTTPError(
+                    request.full_url, 401, "Unauthorized", hdrs={}, fp=None
+                )
+            return FakeResponse(200)
+
+        with (
+            patch.object(github_complete.sys, "platform", "darwin"),
+            patch.dict(
+                "os.environ",
+                {"GITHUB_TOKEN": "", "GH_TOKEN": "", "PATH": "/usr/bin"},
+                clear=False,
+            ),
+        ):
+            lines, failed = github_doctor_report(
+                overlay_credentials=True,
+                runner=gh_runner,
+                opener=opener,
+            )
+        self.assertTrue(failed)
+        self.assertTrue(any(line.startswith("shell token:") for line in lines))
+        self.assertIn("overlay token: ok", lines)
+        clear_github_completion_cache()
+
+    def test_github_doctor_report_accepts_a_shell_token_without_the_overlay(
+        self,
+    ) -> None:
+        from app import github_complete
+        from app.github_complete import (
+            clear_github_completion_cache,
+            github_doctor_report,
+        )
+
+        clear_github_completion_cache()
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                return b"{}"
+
+        with (
+            patch.object(github_complete.sys, "platform", "darwin"),
+            patch.dict(
+                "os.environ",
+                {"GITHUB_TOKEN": "shell-token", "GH_TOKEN": ""},
+                clear=False,
+            ),
+            patch(
+                "app.github_complete.github_token_from_gh",
+                side_effect=AssertionError("overlay gh lookup should not run"),
+            ),
+        ):
+            lines, failed = github_doctor_report(
+                overlay_credentials=False,
+                opener=lambda *_a, **_k: FakeResponse(),
+            )
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: ok"])
+        clear_github_completion_cache()
+
+    def test_invalid_github_token_clears_the_cached_gh_token(self) -> None:
+        from app import github_complete
+        from app.github_complete import clear_github_completion_cache
+
+        clear_github_completion_cache()
+        github_complete._token_cache = "cached-token"
+        github_complete._token_cache_expires_at = 0.0
+        github_complete._warn_github_rest_failure(
+            "/user", 401, RuntimeError("unauthorized"), key_prefix="github-get"
+        )
+        self.assertIs(github_complete._token_cache, github_complete._UNSET)
+        clear_github_completion_cache()
+
+    def test_github_doctor_report_accepts_a_working_token(self) -> None:
+        from app.github_complete import github_doctor_report
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                return b'{"login":"the-hcma"}'
+
+        lines, failed = github_doctor_report(
+            token="ok", opener=lambda *_a, **_k: FakeResponse()
+        )
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: ok"])
+
     def test_resolve_gh_executable_falls_back_to_bare_name(self) -> None:
         import os
         from pathlib import Path
@@ -7216,6 +7717,18 @@ class KeyUsageAndCompletionTests(TestCase):
             with patch("app.github_complete.shutil.which", return_value=None):
                 with patch.object(Path, "is_file", return_value=False):
                     self.assertEqual(resolve_gh_executable(), "gh")
+
+    def test_resolve_gh_executable_keeps_an_explicit_path(self) -> None:
+        from pathlib import Path
+
+        from app.github_complete import resolve_gh_executable
+
+        with (
+            patch("app.github_complete.shutil.which", return_value=None) as which,
+            patch.object(Path, "is_file", return_value=True),
+        ):
+            self.assertEqual(resolve_gh_executable(path="/launchd/bin"), "gh")
+        which.assert_called_once_with("gh", path="/launchd/bin")
 
     def test_resolve_gh_executable_finds_local_bin_off_path(self) -> None:
         import os
