@@ -342,9 +342,12 @@ def run_doctor(
         from app.spotty_bunny_agent import is_agent_installed
         from app.spotty_bunny_launch import spotty_bunny_is_running
 
-        overlay_present = is_agent_installed() or spotty_bunny_is_running()
+        agent_installed = is_agent_installed()
+        overlay_present = agent_installed or spotty_bunny_is_running()
+    else:
+        agent_installed = False
     github_lines, github_failed = github_doctor_report(
-        overlay_credentials=overlay_present
+        overlay_credentials=agent_installed
     )
     for line in github_lines:
         log(colors.warn(line) if line.startswith("problem:") else line)

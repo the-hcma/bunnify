@@ -7574,6 +7574,66 @@ class KeyUsageAndCompletionTests(TestCase):
         self.assertEqual(seen_env.get("PATH"), launchd_path_for_home(Path.home()))
         clear_github_completion_cache()
 
+    def test_github_doctor_report_checks_the_shell_gh_login_in_overlay_mode(
+        self,
+    ) -> None:
+        import subprocess
+
+        from app import github_complete
+        from app.github_complete import (
+            clear_github_completion_cache,
+            github_doctor_report,
+        )
+
+        clear_github_completion_cache()
+
+        class FakeResponse:
+            def __init__(self, status: int) -> None:
+                self.status = status
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                return b"{}"
+
+        def gh_runner(*, args, env=None, **_kwargs):
+            token = "overlay-token" if env is not None else "shell-token"
+            return subprocess.CompletedProcess(
+                args=list(args), returncode=0, stdout=f"{token}\n", stderr=""
+            )
+
+        import urllib.error
+
+        def opener(request, **_kwargs):
+            header = request.get_header("Authorization")
+            if header == "Bearer shell-token":
+                raise urllib.error.HTTPError(
+                    request.full_url, 401, "Unauthorized", hdrs={}, fp=None
+                )
+            return FakeResponse(200)
+
+        with (
+            patch.object(github_complete.sys, "platform", "darwin"),
+            patch.dict(
+                "os.environ",
+                {"GITHUB_TOKEN": "", "GH_TOKEN": "", "PATH": "/usr/bin"},
+                clear=False,
+            ),
+        ):
+            lines, failed = github_doctor_report(
+                overlay_credentials=True,
+                runner=gh_runner,
+                opener=opener,
+            )
+        self.assertTrue(failed)
+        self.assertTrue(any(line.startswith("shell token:") for line in lines))
+        self.assertIn("overlay token: ok", lines)
+        clear_github_completion_cache()
+
     def test_github_doctor_report_accepts_a_shell_token_without_the_overlay(
         self,
     ) -> None:

@@ -430,7 +430,7 @@ def github_token_from_gh(
     """Return the token from ``gh auth token`` when the CLI is logged in."""
     try:
         completed = _run_gh(
-            ["auth", "token"],
+            ["auth", "token", "--hostname", "github.com"],
             timeout=timeout,
             runner=runner,
             capture_output=True,
@@ -743,11 +743,13 @@ def _github_doctor_report_for_credentials(
         if not auth:
             return (["token: missing (Tab completion needs gh auth login)"], False)
         return _github_doctor_check_token(auth, opener=opener, timeout=timeout)
-    shell = github_token_from_environ()
+    # Shell completion uses the shell env and the shell gh login. Do not let
+    # the process cache, filled by that lookup, stand in for the LaunchAgent.
+    shell = resolve_github_token(runner=runner, warn=False, use_cache=False)
+    shell_from_env = github_token_from_environ()
     overlay_env = _launch_agent_gh_environ()
     # The LaunchAgent plist sets PATH only. Shell tokens, GH_CONFIG_DIR, and
-    # the shell PATH are not part of that login, and the process cache may
-    # hold the shell token.
+    # the shell PATH are not part of that login.
     overlay = github_token_from_gh(runner=runner, warn=False, environ=overlay_env)
     if shell and overlay and shell == overlay:
         return _github_doctor_check_token(shell, opener=opener, timeout=timeout)
@@ -763,13 +765,22 @@ def _github_doctor_report_for_credentials(
         lines, failed = _github_doctor_check_token(
             shell, opener=opener, timeout=timeout, label="shell token"
         )
-        lines.append(
-            "problem: Spotty Bunny does not inherit GITHUB_TOKEN/GH_TOKEN; "
-            "the LaunchAgent uses gh auth token"
-        )
+        if shell_from_env:
+            lines.append(
+                "problem: Spotty Bunny does not inherit GITHUB_TOKEN/GH_TOKEN; "
+                "the LaunchAgent uses gh auth token"
+            )
+        else:
+            lines.append("problem: Spotty Bunny LaunchAgent gh auth token is missing")
         return lines, True
     if overlay:
-        return _github_doctor_check_token(overlay, opener=opener, timeout=timeout)
+        overlay_lines, overlay_failed = _github_doctor_check_token(
+            overlay, opener=opener, timeout=timeout, label="overlay token"
+        )
+        return (
+            ["token: missing (Tab completion needs gh auth login)", *overlay_lines],
+            overlay_failed,
+        )
     return (["token: missing (Tab completion needs gh auth login)"], False)
 
 

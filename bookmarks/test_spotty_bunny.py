@@ -4899,7 +4899,7 @@ class SpottyBunnyLaunchTests(SimpleTestCase):
             run_spotty_bunny_app_body,
         )
         self.assertIn(
-            "_publish_startup_tap_health(controller, tap_state=tap_state)",
+            "_publish_startup_tap_health(",
             run_spotty_bunny_app_body,
         )
 
@@ -5250,6 +5250,31 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         assert health is not None
         self.assertEqual(health.tap, "silent")
         self.assertEqual(health.reinstall_failures, 1)
+
+    def test_wake_rebuild_ignores_an_event_from_the_replaced_tap(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_tap_health import (
+            read_spotty_bunny_health,
+            write_spotty_bunny_health,
+        )
+
+        write_spotty_bunny_health(
+            awaiting_tap_event=True,
+            health_dir=self.health_dir,
+            records_events=True,
+            reinstall_failures=1,
+            tap="silent",
+        )
+        self.controller._awaiting_tap_event = True
+        self.controller._last_tap_event_at = time.time()
+        spotty_bunny_app.SpottyBunnyController.workspaceDidWake_(self.controller, None)
+        self.assertIsNone(self.controller._last_tap_event_at)
+        spotty_bunny_app._persist_tap_activity(self.controller, chord=False)
+        health = read_spotty_bunny_health(health_dir=self.health_dir)
+        assert health is not None
+        self.assertEqual(health.tap, "silent")
+        self.assertTrue(health.awaiting_tap_event)
+        self.assertTrue(self.controller._awaiting_tap_event)
 
     def test_reenable_keeps_a_silent_tap_silent(self) -> None:
         from app import spotty_bunny_app
@@ -5666,6 +5691,20 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         )
         self.assertEqual(fresh_state, "ok")
         self.assertFalse(fresh_awaiting)
+        failed = SpottyBunnyHealth(
+            awaiting_tap_event=True,
+            last_chord_at=None,
+            last_event_at=None,
+            reinstall_failures=2,
+            tap="disabled",
+            updated_at=1.0,
+            records_events=True,
+        )
+        failed_state, failed_awaiting = _startup_tap_publication(
+            failed, tap_missing=False, tap_ok=True
+        )
+        self.assertEqual(failed_state, "silent")
+        self.assertTrue(failed_awaiting)
         disabled_state, disabled_awaiting = _startup_tap_publication(
             prior, tap_missing=False, tap_ok=False
         )
@@ -5694,7 +5733,7 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         )
         self.controller._last_tap_event_at = time.time()
         spotty_bunny_app._publish_startup_tap_health(
-            self.controller, tap_state=TAP_STATE_OK
+            self.controller, awaiting=False, tap_state=TAP_STATE_OK
         )
         health = read_spotty_bunny_health(health_dir=self.health_dir)
         assert health is not None

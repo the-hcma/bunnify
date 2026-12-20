@@ -1717,7 +1717,7 @@ def run_spotty_bunny_app() -> int:
         prior_health, tap_missing=controller.tap is None, tap_ok=tap_ok
     )
     controller._awaiting_tap_event = awaiting
-    _publish_startup_tap_health(controller, tap_state=tap_state)
+    _publish_startup_tap_health(controller, awaiting=awaiting, tap_state=tap_state)
     reset_reinstall_failures()
     if not tap_ok:
         _note_grant_blocked_tap(failures=0, quiet=True)
@@ -2145,7 +2145,8 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
         controller._silent_tap_streak = 0
         health = read_spotty_bunny_health()
         awaiting_recovery = controller._awaiting_tap_event or (
-            health is not None and health.tap == TAP_STATE_SILENT
+            health is not None
+            and (health.tap == TAP_STATE_SILENT or health.awaiting_tap_event)
         )
         recovered_at = controller._last_tap_event_at
         snapshot_event_at = None if health is None else health.last_event_at
@@ -2162,6 +2163,7 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
             # The tap delivered an event, but the recovery snapshot may not
             # have been persisted. Retry until that write succeeds.
             written = try_write_spotty_bunny_health(
+                awaiting_tap_event=False,
                 last_event_at=recovered_at,
                 records_events=True,
                 reinstall_failures=0,
@@ -2174,8 +2176,14 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
             return
         if awaiting_recovery:
             # A silent heal is not recovered until the tap delivers an event.
-            if health is None or health.tap != TAP_STATE_SILENT:
-                try_write_spotty_bunny_health(tap=TAP_STATE_SILENT)
+            if (
+                health is None
+                or health.tap != TAP_STATE_SILENT
+                or not health.awaiting_tap_event
+            ):
+                try_write_spotty_bunny_health(
+                    awaiting_tap_event=True, tap=TAP_STATE_SILENT
+                )
             return
         try_write_spotty_bunny_health(tap=TAP_STATE_OK, reinstall_failures=0)
         reset_reinstall_failures()
@@ -2191,14 +2199,22 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
     failures, should_exit = process_reinstall_failure(
         read_spotty_bunny_health(), grants_ok=grants_ok
     )
-    try_write_spotty_bunny_health(tap=TAP_STATE_DISABLED, reinstall_failures=failures)
+    written = try_write_spotty_bunny_health(
+        tap=TAP_STATE_DISABLED, reinstall_failures=failures
+    )
     if should_exit:
         # Re-check grants at the exit threshold: permissions may have changed
         # since the first diagnosis on this pass. Returns True when grants
         # block KeepAlive exit — fall through to rebuild (same as when grants
         # were missing from the first check). Otherwise os._exit and never
         # returns.
-        _exit_after_tap_failure(failures)
+        if written is None:
+            logger.error(
+                "could not publish the disabled tap snapshot; staying up so "
+                "launchd does not inherit a healthy-looking record"
+            )
+        else:
+            _exit_after_tap_failure(failures)
     grants_still_block = (not grants_ok) or _note_grant_blocked_tap(
         failures=failures, quiet=True
     )
@@ -2409,9 +2425,15 @@ def _handle_reinstall_failure(
     failures, should_exit = process_reinstall_failure(
         read_spotty_bunny_health(), grants_ok=grants_ok
     )
-    try_write_spotty_bunny_health(tap=tap, reinstall_failures=failures)
+    written = try_write_spotty_bunny_health(tap=tap, reinstall_failures=failures)
     if should_exit:
-        _exit_after_tap_failure(failures)
+        if written is None:
+            logger.error(
+                "could not publish the failed tap snapshot; staying up so "
+                "launchd does not inherit a healthy-looking record"
+            )
+        else:
+            _exit_after_tap_failure(failures)
 
 
 def _heal_silent_event_tap(controller: SpottyBunnyController) -> None:
@@ -2427,11 +2449,21 @@ def _heal_silent_event_tap(controller: SpottyBunnyController) -> None:
     controller._awaiting_tap_event = True
     # The event that proved the previous tap worked must not count as recovery.
     controller._last_tap_event_at = None
-    try_write_spotty_bunny_health(tap=TAP_STATE_SILENT, reinstall_failures=failures)
+    written = try_write_spotty_bunny_health(
+        awaiting_tap_event=True,
+        tap=TAP_STATE_SILENT,
+        reinstall_failures=failures,
+    )
     if should_exit:
-        blocked = _exit_after_tap_failure(failures)
-        if not blocked:
-            return
+        if written is None:
+            logger.error(
+                "could not publish the silent tap snapshot; staying up so "
+                "launchd does not inherit a healthy-looking record"
+            )
+        else:
+            blocked = _exit_after_tap_failure(failures)
+            if not blocked:
+                return
     _reinstall_event_tap(controller, count_failure=False, success_tap=TAP_STATE_SILENT)
 
 
@@ -2619,11 +2651,15 @@ def _reinstall_event_tap(
     """
     prior = read_spotty_bunny_health()
     keep_silent = controller._awaiting_tap_event or (
-        prior is not None and prior.tap == TAP_STATE_SILENT
+        prior is not None
+        and (prior.tap == TAP_STATE_SILENT or prior.awaiting_tap_event)
     )
     try_write_spotty_bunny_health(tap=TAP_STATE_REINSTALLING)
     try:
         _teardown_event_tap(controller)
+        if keep_silent:
+            # An event from the tap being replaced must not confirm the new one.
+            controller._last_tap_event_at = None
         enabled = _install_event_tap(controller)
     except SpottyBunnyEventTapError:
         _handle_reinstall_failure(count=count_failure)
@@ -2723,7 +2759,9 @@ def _startup_tap_publication(
     An enabled tap is not confirmed recovery when the previous process left the
     tap silent. The successor stays silent until it records a real event.
     """
-    awaiting = prior is not None and prior.tap == TAP_STATE_SILENT
+    awaiting = prior is not None and (
+        prior.tap == TAP_STATE_SILENT or prior.awaiting_tap_event
+    )
     if tap_ok:
         if awaiting:
             return TAP_STATE_SILENT, True
@@ -2740,7 +2778,9 @@ def _success_tap_state(
     if requested == TAP_STATE_SILENT or controller._awaiting_tap_event:
         return TAP_STATE_SILENT
     health = read_spotty_bunny_health()
-    if health is not None and health.tap == TAP_STATE_SILENT:
+    if health is not None and (
+        health.tap == TAP_STATE_SILENT or health.awaiting_tap_event
+    ):
         return TAP_STATE_SILENT
     return requested
 
@@ -2807,9 +2847,13 @@ def _persist_tap_activity(controller: SpottyBunnyController, *, chord: bool) -> 
     failed_tap = health is not None and health.tap in _FAILED_TAP_STATES
     recovered_from_silent = (not failed_tap) and (
         controller._awaiting_tap_event
-        or (health is not None and health.tap == TAP_STATE_SILENT)
+        or (
+            health is not None
+            and (health.tap == TAP_STATE_SILENT or health.awaiting_tap_event)
+        )
     )
     written = try_write_spotty_bunny_health(
+        awaiting_tap_event=False if recovered_from_silent else None,
         last_chord_at=now if chord else None,
         last_event_at=event_at if event_at is not None else now,
         records_events=True,
@@ -2835,7 +2879,7 @@ def _post_wake_event() -> None:
 
 
 def _publish_startup_tap_health(
-    controller: SpottyBunnyController, *, tap_state: str
+    controller: SpottyBunnyController, *, awaiting: bool, tap_state: str
 ) -> None:
     """Record a fresh tap snapshot so doctor ignores the previous process."""
     controller._tap_started_at = time.time()
@@ -2846,7 +2890,9 @@ def _publish_startup_tap_health(
     # process's last_event_at, which would look like this tap had already
     # delivered events.
     try_write_spotty_bunny_health(
+        awaiting_tap_event=awaiting,
         previous=SpottyBunnyHealth(
+            awaiting_tap_event=awaiting,
             last_chord_at=None,
             last_event_at=None,
             records_events=True,

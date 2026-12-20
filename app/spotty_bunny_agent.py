@@ -347,6 +347,12 @@ def doctor_agent(
             silent_issue = tap_silent_problem(
                 health, hid_idle_s=hid_idle, now=time.time()
             )
+            # Secure Input can start during the persist wait, before the
+            # overlay's 5-second poll records it on the snapshot.
+            if silent_issue is not None and _secure_input_blocks_silent_check(
+                probe_tcc, probe_secure_input
+            ):
+                silent_issue = None
     if health is not None:
         out(f"last_event: {format_activity_timestamp(health.last_event_at)}")
         out(f"last_chord: {format_activity_timestamp(health.last_chord_at)}")

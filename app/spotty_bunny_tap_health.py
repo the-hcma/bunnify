@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import sys
 import time
 from collections.abc import Callable
@@ -41,6 +42,7 @@ class SpottyBunnyHealth:
     reinstall_failures: int
     tap: str
     updated_at: float
+    awaiting_tap_event: bool = False
     records_events: bool = False
     secure_input_at: float | None = None
     started_at: float | None = None
@@ -246,6 +248,7 @@ def tap_silent_problem(
 def try_write_spotty_bunny_health(
     *,
     health_dir: Path | None = None,
+    awaiting_tap_event: bool | None = None,
     last_chord_at: float | None = None,
     last_event_at: float | None = None,
     previous: SpottyBunnyHealth | None = None,
@@ -259,6 +262,7 @@ def try_write_spotty_bunny_health(
     """Persist tap health; return None when the data dir is not writable."""
     try:
         return write_spotty_bunny_health(
+            awaiting_tap_event=awaiting_tap_event,
             health_dir=health_dir,
             last_chord_at=last_chord_at,
             last_event_at=last_event_at,
@@ -277,6 +281,7 @@ def try_write_spotty_bunny_health(
 
 def write_spotty_bunny_health(
     *,
+    awaiting_tap_event: bool | None = None,
     health_dir: Path | None = None,
     last_chord_at: float | None = None,
     last_event_at: float | None = None,
@@ -316,7 +321,11 @@ def write_spotty_bunny_health(
     started = started_at
     if started is None and prior is not None:
         started = prior.started_at
+    awaiting = awaiting_tap_event
+    if awaiting is None:
+        awaiting = prior.awaiting_tap_event if prior is not None else False
     snapshot = SpottyBunnyHealth(
+        awaiting_tap_event=awaiting,
         last_chord_at=chord,
         last_event_at=event,
         records_events=records,
@@ -330,8 +339,7 @@ def write_spotty_bunny_health(
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = _format_health(snapshot)
     temp = path.with_name(f"{path.name}.tmp")
-    temp.write_text(payload, encoding="utf-8")
-    temp.chmod(0o600)
+    _write_private_text(temp, payload)
     temp.replace(path)
     path.chmod(0o600)
     if use_cache:
@@ -341,6 +349,7 @@ def write_spotty_bunny_health(
 
 def _format_health(health: SpottyBunnyHealth) -> str:
     lines = (
+        f"awaiting_tap_event: {1 if health.awaiting_tap_event else 0}",
         f"last_chord_at: {_format_optional_float(health.last_chord_at)}",
         f"last_event_at: {_format_optional_float(health.last_event_at)}",
         f"records_events: {1 if health.records_events else 0}",
@@ -370,6 +379,7 @@ def _health_from_lines(lines: list[str]) -> SpottyBunnyHealth | None:
     if tap is None:
         return None
     return SpottyBunnyHealth(
+        awaiting_tap_event=_parse_bool(fields.get("awaiting_tap_event")),
         last_chord_at=_parse_optional_float(fields.get("last_chord_at")),
         last_event_at=_parse_optional_float(fields.get("last_event_at")),
         records_events=_parse_bool(fields.get("records_events")),
@@ -412,3 +422,17 @@ def _parse_optional_float(raw: str | None) -> float | None:
         return float(raw)
     except ValueError:
         return None
+
+
+def _write_private_text(path: Path, payload: str) -> None:
+    """Create *path* as ``0600`` before the payload is written."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(payload)
+    finally:
+        if fd >= 0:
+            os.close(fd)
