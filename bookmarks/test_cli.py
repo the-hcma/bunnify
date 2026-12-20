@@ -7323,6 +7323,38 @@ class KeyUsageAndCompletionTests(TestCase):
             any(dummy in line or "dummy-secret" in line for line in logged.output)
         )
 
+    def test_github_completion_does_not_call_a_bad_response_a_malformed_token(
+        self,
+    ) -> None:
+        import logging
+
+        from app import github_complete
+        from app.github_complete import (
+            clear_github_completion_cache,
+            list_github_orgs,
+        )
+
+        clear_github_completion_cache()
+        github_complete._warn_throttle.clear()
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                return b"\xff"
+
+        with self.assertLogs("app.github_complete", level=logging.WARNING) as logged:
+            names = list_github_orgs(
+                token="ok", opener=lambda *_a, **_k: FakeResponse(), force_refresh=True
+            )
+        self.assertEqual(names, [])
+        self.assertTrue(any("GitHub REST GET" in line for line in logged.output))
+        self.assertFalse(any("malformed" in line for line in logged.output))
+
     def test_github_doctor_report_flags_an_invalid_token(self) -> None:
         import urllib.error
 

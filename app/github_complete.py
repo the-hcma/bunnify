@@ -805,6 +805,7 @@ def _github_get_json(
         urllib.error.URLError,
         TimeoutError,
         json.JSONDecodeError,
+        UnicodeDecodeError,
         OSError,
     ) as exc:
         status = getattr(exc, "code", None)
@@ -813,8 +814,9 @@ def _github_get_json(
         return None
     except ValueError:
         _warn_throttled(
-            "github-token-malformed",
-            "GitHub request rejected a malformed token",
+            "github-get-value-error",
+            "GitHub REST GET %s failed",
+            path,
         )
         return None
 
@@ -867,6 +869,7 @@ def _github_get_owner_repos_json(
         urllib.error.URLError,
         TimeoutError,
         json.JSONDecodeError,
+        UnicodeDecodeError,
         OSError,
     ) as exc:
         _warn_github_rest_failure(path, None, exc, key_prefix="github-owner-repos")
@@ -874,8 +877,9 @@ def _github_get_owner_repos_json(
         return None, False
     except ValueError:
         _warn_throttled(
-            "github-token-malformed",
-            "GitHub request rejected a malformed token",
+            "github-owner-repos-value-error",
+            "GitHub REST GET %s failed",
+            path,
         )
         return None, False
 
