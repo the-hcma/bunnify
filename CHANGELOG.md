@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.9.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.8.0...bunnify-v1.9.0) (2026-12-20)
+
+
+### Features
+
+* **spotty-bunny:** add Ctrl-R history search with fzf backend ([#697](https://github.com/the-hcma/bunnify/issues/697)) ([8296eb7](https://github.com/the-hcma/bunnify/commit/8296eb7b66f3ab85869267a9b8bbb8597a8d1ad8))
+
+
+### Bug Fixes
+
+* detect a silent Spotty Bunny tap and align doctor diagnosis ([#702](https://github.com/the-hcma/bunnify/issues/702)) ([0384d5b](https://github.com/the-hcma/bunnify/commit/0384d5b2e125e3f2b749ed769f1b31b22a75cf42))
+* run the uv lock assertion through the temp layout ([#701](https://github.com/the-hcma/bunnify/issues/701)) ([acc8626](https://github.com/the-hcma/bunnify/commit/acc862695428a9a721fa28997ef6817037ec724e))
+
 ## [1.8.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.7.2...bunnify-v1.8.0) (2026-12-16)
 
 
