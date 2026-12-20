@@ -11,7 +11,13 @@ from django.test import SimpleTestCase
 
 @skipUnless(shutil.which("bash"), "needs bash to source the secret-scan wrapper")
 class SecretScanRetryAfterTests(SimpleTestCase):
-    """A missing Retry-After header must not abort the gitleaks install."""
+    """A missing Retry-After header must leave the helper's exit status at 0."""
+
+    def test_a_direct_call_without_retry_after_succeeds(self) -> None:
+        self.assertEqual(
+            self._retry_after("HTTP/1.1 200 OK\r\n\r\n", via_substitution=False),
+            "",
+        )
 
     def test_a_missing_retry_after_header_returns_empty(self) -> None:
         self.assertEqual(self._retry_after("HTTP/1.1 200 OK\r\n\r\n"), "")
@@ -20,20 +26,31 @@ class SecretScanRetryAfterTests(SimpleTestCase):
         header = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 9\r\n\r\n"
         self.assertEqual(self._retry_after(header), "9")
 
-    def _retry_after(self, header: str) -> str:
+    def _retry_after(self, header: str, *, via_substitution: bool = True) -> str:
         script = Path(__file__).resolve().parents[1] / ".github" / "ci" / "secret-scan"
         bash = shutil.which("bash")
         assert bash is not None
         with TemporaryDirectory() as raw:
             hdr = Path(raw) / "curl.hdr"
             hdr.write_text(header, encoding="utf-8")
+            if via_substitution:
+                script_body = (
+                    "set -euo pipefail; "
+                    'source "$1"; '
+                    'value="$(ci_secret_scan_retry_after_seconds "$2")"; '
+                    'printf "%s\\n" "$value"'
+                )
+            else:
+                script_body = (
+                    "set -euo pipefail; "
+                    'source "$1"; '
+                    'ci_secret_scan_retry_after_seconds "$2"'
+                )
             result = run(
                 [
                     bash,
                     "-c",
-                    "set -euo pipefail; "
-                    'source "$1"; '
-                    'ci_secret_scan_retry_after_seconds "$2"',
+                    script_body,
                     "secret-scan-retry-after",
                     str(script),
                     str(hdr),
