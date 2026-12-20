@@ -4959,6 +4959,10 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.enabled = False
         self.exits: list[int] = []
         self.controller = MagicMock(tap=object())
+        self.controller._last_tap_event_at = None
+        self.controller._last_tap_event_persisted_at = 0.0
+        self.controller._tap_started_at = time.time()
+        self.real_hid_idle_seconds = spotty_bunny_app._hid_idle_seconds
         patchers = (
             patch.object(spotty_bunny_app, "CGEventTapEnable"),
             patch.object(
@@ -5098,8 +5102,8 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
     ) -> None:
         from app import spotty_bunny_app
 
-        spotty_bunny_app._tap_started_at = time.time() - 200
-        spotty_bunny_app._last_tap_event_at = None
+        self.controller._tap_started_at = time.time() - 200
+        self.controller._last_tap_event_at = None
         reinstalls: list[dict[str, object]] = []
         with (
             patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0),
@@ -5111,7 +5115,105 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         ):
             health = self._check(enabled=True)
         self.assertEqual(health.reinstall_failures, 1)
-        self.assertEqual(reinstalls, [{"count_failure": False}])
+        self.assertEqual(health.tap, "silent")
+        self.assertEqual(
+            reinstalls, [{"count_failure": False, "success_tap": "silent"}]
+        )
+
+    def test_mouse_only_activity_does_not_heal_a_quiet_tap(self) -> None:
+        from app import spotty_bunny_app
+
+        self.controller._tap_started_at = time.time() - 200
+        self.controller._last_tap_event_at = None
+        reinstalls: list[dict[str, object]] = []
+
+        def idle_for(event_type: int) -> float:
+            if event_type in {
+                int(spotty_bunny_app.kCGEventFlagsChanged),
+                int(spotty_bunny_app.kCGEventKeyDown),
+                int(spotty_bunny_app.kCGEventKeyUp),
+            }:
+                return 120.0
+            return 1.0
+
+        with (
+            patch.object(
+                spotty_bunny_app,
+                "CGEventSourceSecondsSinceLastEventType",
+                side_effect=lambda _state, event_type: idle_for(int(event_type)),
+            ),
+            patch.object(
+                spotty_bunny_app,
+                "_reinstall_event_tap",
+                side_effect=lambda *_a, **kwargs: reinstalls.append(kwargs),
+            ),
+        ):
+            # Bypass the setUp HID patch so the real keyboard-only probe runs.
+            with patch.object(
+                spotty_bunny_app,
+                "_hid_idle_seconds",
+                side_effect=self.real_hid_idle_seconds,
+            ):
+                health = self._check(enabled=True)
+        self.assertEqual(reinstalls, [])
+        self.assertEqual(health.tap, "ok")
+        self.assertEqual(health.reinstall_failures, 0)
+
+    def test_silent_heal_keeps_silent_until_an_event_arrives(self) -> None:
+        from app import spotty_bunny_app
+
+        self.controller._tap_started_at = time.time() - 200
+        self.controller._last_tap_event_at = None
+        with patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0):
+            health = self._check(enabled=True)
+        self.assertEqual(health.tap, "silent")
+        self.assertEqual(health.reinstall_failures, 1)
+        idle = self._check(enabled=True)
+        self.assertEqual(idle.tap, "silent")
+        self.assertEqual(idle.reinstall_failures, 1)
+        spotty_bunny_app._record_tap_activity(self.controller, chord=False)
+        recovered = self._check(enabled=True)
+        self.assertEqual(recovered.tap, "ok")
+        self.assertEqual(recovered.reinstall_failures, 0)
+
+    def test_repeated_silent_heals_exit_at_the_threshold(self) -> None:
+        from app import spotty_bunny_app
+
+        self.controller._tap_started_at = time.time() - 200
+        self.controller._last_tap_event_at = None
+        with patch.object(spotty_bunny_app, "_hid_idle_seconds", return_value=1.0):
+            self.assertEqual(self._check(enabled=True).reinstall_failures, 1)
+            self.assertEqual(self._check(enabled=True).reinstall_failures, 2)
+            self.assertEqual(self.exits, [])
+            self.assertEqual(self._check(enabled=True).reinstall_failures, 3)
+        self.assertEqual(self.exits, [3])
+
+    def test_record_tap_activity_throttles_health_writes(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_tap_health import read_spotty_bunny_health
+
+        writes: list[float] = []
+        real_write = spotty_bunny_app.try_write_spotty_bunny_health
+
+        def counting_write(**kwargs):
+            snapshot = real_write(**kwargs)
+            if snapshot is not None:
+                writes.append(snapshot.updated_at)
+            return snapshot
+
+        with patch.object(
+            spotty_bunny_app,
+            "try_write_spotty_bunny_health",
+            side_effect=counting_write,
+        ):
+            spotty_bunny_app._record_tap_activity(self.controller, chord=False)
+            first = read_spotty_bunny_health(health_dir=self.health_dir)
+            spotty_bunny_app._record_tap_activity(self.controller, chord=False)
+            second = read_spotty_bunny_health(health_dir=self.health_dir)
+        assert first is not None and second is not None
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(first.updated_at, second.updated_at)
+        self.assertEqual(first.tap, "ok")
 
     def _check(self, *, enabled: bool) -> SpottyBunnyHealth:
         from app import spotty_bunny_app
@@ -6360,6 +6462,75 @@ class SpottyBunnyTapHealthTests(SimpleTestCase):
             updated_at=now,
         )
         self.assertIsNone(tap_silent_problem(chord_only, hid_idle_s=2.0, now=now))
+
+    def test_tap_silent_problem_ignores_a_previous_process_event(self) -> None:
+        from app.spotty_bunny_tap_health import SpottyBunnyHealth, tap_silent_problem
+
+        now = 1_000.0
+        carried = SpottyBunnyHealth(
+            last_chord_at=None,
+            last_event_at=now - 400,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=now - 20,
+            tap="ok",
+            updated_at=now,
+        )
+        self.assertIsNone(tap_silent_problem(carried, hid_idle_s=2.0, now=now))
+        overdue = SpottyBunnyHealth(
+            last_chord_at=None,
+            last_event_at=now - 400,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=now - 200,
+            tap="ok",
+            updated_at=now,
+        )
+        silent = tap_silent_problem(overdue, hid_idle_s=2.0, now=now)
+        assert silent is not None
+        self.assertIn("process alive", silent)
+
+    def test_tap_silent_problem_honors_startup_grace(self) -> None:
+        from app.spotty_bunny_tap_health import SpottyBunnyHealth, tap_silent_problem
+
+        now = 1_000.0
+        fresh = SpottyBunnyHealth(
+            last_chord_at=None,
+            last_event_at=None,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=now - 20,
+            tap="ok",
+            updated_at=now,
+        )
+        self.assertIsNone(tap_silent_problem(fresh, hid_idle_s=2.0, now=now))
+        overdue = SpottyBunnyHealth(
+            last_chord_at=None,
+            last_event_at=None,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=now - 200,
+            tap="ok",
+            updated_at=now,
+        )
+        silent = tap_silent_problem(overdue, hid_idle_s=2.0, now=now)
+        assert silent is not None
+        self.assertIn("process alive", silent)
+
+    def test_keyboard_idle_seconds_uses_the_most_recent_key_event(self) -> None:
+        from app.spotty_bunny_tap_health import keyboard_idle_seconds
+
+        idle = {10: 40.0, 11: 2.0, 12: 9.0}
+        self.assertEqual(
+            keyboard_idle_seconds(lambda event_type: idle[event_type], (10, 11, 12)),
+            2.0,
+        )
+        self.assertIsNone(
+            keyboard_idle_seconds(
+                lambda _event_type: (_ for _ in ()).throw(OSError("no hid")),
+                (10, 11),
+            )
+        )
 
     def test_should_exit_after_reinstall_failures(self) -> None:
         from app.spotty_bunny_tap_health import (

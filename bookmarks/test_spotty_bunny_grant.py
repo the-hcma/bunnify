@@ -641,11 +641,11 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
     def test_doctor_flags_silent_tap_while_keyboard_is_in_use(self) -> None:
         now = time.time()
         health = SpottyBunnyHealth(
-            last_chord_at=now - 4000,
-            last_event_at=now - 4000,
+            last_chord_at=now - 400,
+            last_event_at=now - 400,
             records_events=True,
             reinstall_failures=0,
-            started_at=now - 8000,
+            started_at=now - 800,
             tap="ok",
             updated_at=now,
         )
@@ -666,11 +666,11 @@ class SpottyBunnyDoctorTests(SimpleTestCase):
     def test_doctor_ignores_quiet_tap_when_the_keyboard_is_idle(self) -> None:
         now = time.time()
         health = SpottyBunnyHealth(
-            last_chord_at=now - 4000,
-            last_event_at=now - 4000,
+            last_chord_at=now - 400,
+            last_event_at=now - 400,
             records_events=True,
             reinstall_failures=0,
-            started_at=now - 8000,
+            started_at=now - 800,
             tap="ok",
             updated_at=now,
         )

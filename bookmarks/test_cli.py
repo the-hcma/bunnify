@@ -7234,6 +7234,37 @@ class KeyUsageAndCompletionTests(TestCase):
         self.assertEqual(len(auth_lines), 1)
         self.assertFalse(any("GitHub REST GET" in line for line in logged.output))
 
+    def test_github_forbidden_failures_share_one_throttled_warning(self) -> None:
+        import logging
+        import urllib.error
+
+        from app.github_complete import (
+            clear_github_completion_cache,
+            list_github_orgs,
+            list_github_repos,
+        )
+
+        clear_github_completion_cache()
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                "https://api.github.com/user",
+                403,
+                "Forbidden",
+                hdrs={},
+                fp=None,
+            )
+
+        with self.assertLogs("app.github_complete", level=logging.WARNING) as logged:
+            list_github_repos(org=None, token="t", opener=opener)
+            list_github_orgs(token="t", opener=opener)
+        forbidden = [
+            line for line in logged.output if "GitHub request forbidden" in line
+        ]
+        self.assertEqual(len(forbidden), 1)
+        self.assertFalse(any("GitHub token invalid" in line for line in logged.output))
+        self.assertFalse(any("GitHub REST GET" in line for line in logged.output))
+
     def test_github_doctor_report_flags_an_invalid_token(self) -> None:
         import urllib.error
 
@@ -7252,6 +7283,63 @@ class KeyUsageAndCompletionTests(TestCase):
         self.assertTrue(failed)
         self.assertIn("token: invalid", lines)
         self.assertTrue(any(line.startswith("problem:") for line in lines))
+
+    def test_github_doctor_report_treats_403_as_forbidden_not_invalid(self) -> None:
+        import urllib.error
+
+        from app.github_complete import github_doctor_report
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                "https://api.github.com/user",
+                403,
+                "Forbidden",
+                hdrs={},
+                fp=None,
+            )
+
+        lines, failed = github_doctor_report(token="scoped", opener=opener)
+        self.assertTrue(failed)
+        self.assertIn("token: forbidden", lines)
+        self.assertTrue(any("HTTP 403" in line for line in lines))
+        self.assertFalse(any("gh auth login" in line for line in lines))
+
+    def test_github_doctor_report_hints_when_the_token_is_missing(self) -> None:
+        from app.github_complete import github_doctor_report
+
+        lines, failed = github_doctor_report(token="", opener=lambda *_a, **_k: None)
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: missing (Tab completion needs gh auth login)"])
+
+    def test_github_doctor_report_keeps_other_http_errors_unknown(self) -> None:
+        import urllib.error
+
+        from app.github_complete import github_doctor_report
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                "https://api.github.com/user",
+                500,
+                "Server Error",
+                hdrs={},
+                fp=None,
+            )
+
+        lines, failed = github_doctor_report(token="ok", opener=opener)
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: unknown (GitHub API HTTP 500)"])
+
+    def test_github_doctor_report_keeps_network_errors_unknown(self) -> None:
+        import urllib.error
+
+        from app.github_complete import github_doctor_report
+
+        def opener(_request, timeout=0):  # noqa: ARG001
+            raise urllib.error.URLError("offline")
+
+        lines, failed = github_doctor_report(token="ok", opener=opener)
+        self.assertFalse(failed)
+        self.assertEqual(lines, ["token: unknown (GitHub API request failed)"])
 
     def test_github_doctor_report_accepts_a_working_token(self) -> None:
         from app.github_complete import github_doctor_report

@@ -37,8 +37,9 @@ _PR_PARAM_NAMES = frozenset(
 )
 _ISSUE_PARAM_NAMES = frozenset({"issue", "issue_id", "issue_num", "issue_number"})
 _API_ROOT = "https://api.github.com"
-_AUTH_FAILURE_STATUSES = frozenset({401, 403})
 _AUTH_WARN_THROTTLE_SECONDS = 900.0
+_FORBIDDEN_STATUS = 403
+_INVALID_TOKEN_STATUS = 401
 _UNSET = object()
 _WARN_THROTTLE_SECONDS = 60.0
 
@@ -96,11 +97,20 @@ def _warn_github_rest_failure(
     *,
     key_prefix: str,
 ) -> None:
-    """Log a GitHub REST failure, collapsing 401/403 into one auth warning."""
-    if status in _AUTH_FAILURE_STATUSES:
+    """Log a GitHub REST failure, collapsing 401/403 into one throttled warning."""
+    if status == _INVALID_TOKEN_STATUS:
         _warn_throttled(
-            f"github-auth:{status}",
+            "github-auth:401",
             "GitHub token invalid (HTTP %s); refresh credentials with: gh auth login",
+            status,
+            window_s=_AUTH_WARN_THROTTLE_SECONDS,
+        )
+        return
+    if status == _FORBIDDEN_STATUS:
+        _warn_throttled(
+            "github-auth:403",
+            "GitHub request forbidden (HTTP %s); check token scopes, SSO "
+            "authorization, or rate limits",
             status,
             window_s=_AUTH_WARN_THROTTLE_SECONDS,
         )
@@ -328,7 +338,9 @@ def github_doctor_report(
     """Return doctor lines for GitHub Tab-completion auth, and whether it failed.
 
     A missing token is reported as a hint (completion is optional). A present
-    token that GitHub rejects with 401/403 is a problem: doctor exits non-zero.
+    token that GitHub rejects with 401 is a problem: doctor exits non-zero.
+    HTTP 403 is also a problem, but it is not treated as an invalid token:
+    scopes, SSO, or rate limits can produce the same status.
     """
     auth = token if token is not None else resolve_github_token(runner=runner)
     if not auth:
@@ -349,12 +361,21 @@ def github_doctor_report(
             response.read()
         return (["token: ok"], False)
     except urllib.error.HTTPError as exc:
-        if exc.code in _AUTH_FAILURE_STATUSES:
+        if exc.code == _INVALID_TOKEN_STATUS:
             return (
                 [
                     "token: invalid",
                     "problem: GitHub token invalid; refresh credentials with: "
                     "gh auth login",
+                ],
+                True,
+            )
+        if exc.code == _FORBIDDEN_STATUS:
+            return (
+                [
+                    "token: forbidden",
+                    "problem: GitHub API returned HTTP 403; check token scopes, "
+                    "SSO authorization, or rate limits",
                 ],
                 True,
             )

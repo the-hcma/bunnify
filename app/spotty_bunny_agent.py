@@ -368,7 +368,7 @@ def doctor_agent(
             f"problem: {tap_issue}. Restart spotty-bunny (launchd relaunches it) "
             "and, if it persists, re-authorize the interpreter above."
         )
-    if silent_issue is not None and tap_issue is None:
+    if silent_issue is not None and (tap_issue is None or "silent" not in tap_issue):
         healthy = False
         out(
             f"problem: {silent_issue}. Restart spotty-bunny (launchd relaunches it) "
@@ -1473,23 +1473,29 @@ def warn_if_browser_profiles_blocked(
 
 
 def _probe_hid_idle_seconds() -> float | None:
-    """Seconds since the last HID input event, or ``None`` when unavailable."""
+    """Seconds since the last HID keyboard event, or ``None`` when unavailable."""
     try:
         from Quartz import (
             CGEventSourceSecondsSinceLastEventType,
-            kCGAnyInputEventType,
+            kCGEventFlagsChanged,
+            kCGEventKeyDown,
+            kCGEventKeyUp,
             kCGEventSourceStateHIDSystemState,
         )
     except ImportError:
         return None
-    try:
-        return float(
-            CGEventSourceSecondsSinceLastEventType(
-                kCGEventSourceStateHIDSystemState, kCGAnyInputEventType
-            )
-        )
-    except OSError, TypeError, ValueError:
-        return None
+    from app.spotty_bunny_tap_health import keyboard_idle_seconds
+
+    return keyboard_idle_seconds(
+        lambda event_type: CGEventSourceSecondsSinceLastEventType(
+            kCGEventSourceStateHIDSystemState, event_type
+        ),
+        (
+            int(kCGEventFlagsChanged),
+            int(kCGEventKeyDown),
+            int(kCGEventKeyUp),
+        ),
+    )
 
 
 def _probe_tcc(interpreter: Path) -> TccStatus:

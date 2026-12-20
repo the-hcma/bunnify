@@ -67,6 +67,26 @@ def format_activity_timestamp(epoch: float | None) -> str:
     return when.strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
+def keyboard_idle_seconds(
+    seconds_since: Callable[[int], float],
+    event_types: tuple[int, ...],
+) -> float | None:
+    """Return the smallest idle time among keyboard *event_types*, or None.
+
+    Mouse motion must not count as typing: a silent tap is only suspicious
+    while the keyboard itself is in use.
+    """
+    samples: list[float] = []
+    for event_type in event_types:
+        try:
+            samples.append(float(seconds_since(int(event_type))))
+        except OSError, TypeError, ValueError:
+            continue
+    if not samples:
+        return None
+    return min(samples)
+
+
 def next_reinstall_failure_count(
     prior: SpottyBunnyHealth | None,
 ) -> int:
@@ -176,13 +196,15 @@ def tap_silent_problem(
     if hid_idle_s is None or hid_idle_s > HID_ACTIVE_WITHIN_S:
         return None
     last = health.last_event_at
+    started = health.started_at
+    # A previous process's last_event_at must not count as this run's activity.
+    if last is not None and started is not None and last < started:
+        last = None
     if last is not None:
         if now - last <= TAP_SILENT_AFTER_S:
             return None
-    else:
-        started = health.started_at
-        if started is None or now - started <= TAP_SILENT_AFTER_S:
-            return None
+    elif started is None or now - started <= TAP_SILENT_AFTER_S:
+        return None
     return (
         "event tap is silent while the keyboard is in use "
         "(process alive, tap not delivering events); the hotkey will not work"

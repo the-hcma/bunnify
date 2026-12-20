@@ -99,7 +99,6 @@ from Quartz import (
     CGPreflightListenEventAccess,
     CGRequestListenEventAccess,
     kCFRunLoopCommonModes,
-    kCGAnyInputEventType,
     kCGEventFlagMaskAlternate,
     kCGEventFlagMaskCommand,
     kCGEventFlagMaskControl,
@@ -261,6 +260,7 @@ from app.spotty_bunny_tap_health import (
     TAP_STATE_SILENT,
     SpottyBunnyHealth,
     decide_tap_health_check,
+    keyboard_idle_seconds,
     process_reinstall_failure,
     read_spotty_bunny_health,
     reset_reinstall_failures,
@@ -314,9 +314,6 @@ logger = logging.getLogger(__name__)
 
 _grant_keepalive_blocked_logged = False
 _last_runtime_grant: RuntimeGrant | None = None
-_last_tap_event_at: float | None = None
-_last_tap_event_persisted_at: float = 0.0
-_tap_started_at: float | None = None
 
 
 class SpottyBunnyController(NSObject):
@@ -484,6 +481,8 @@ class SpottyBunnyController(NSObject):
         self._history = HistoryNavigator()
         self._history_search = HistorySearchSession()
         self._io = ThreadIo()
+        self._last_tap_event_at: float | None = None
+        self._last_tap_event_persisted_at = 0.0
         self._logo_menu = None
         self._resolve_seq = 0
         self._resolving = False
@@ -506,6 +505,7 @@ class SpottyBunnyController(NSObject):
         self.table = None
         self.tap = None
         self._tap_health_timer = None
+        self._tap_started_at: float | None = None
         self.visible = False
         self._build_panel()
         self._apply_update_status()
@@ -1697,14 +1697,25 @@ def run_spotty_bunny_app() -> int:
         tap_state = TAP_STATE_MISSING
     else:
         tap_state = TAP_STATE_DISABLED
-    global _last_tap_event_at, _last_tap_event_persisted_at, _tap_started_at
-    _tap_started_at = time.time()
-    _last_tap_event_at = None
-    _last_tap_event_persisted_at = 0.0
+    controller._tap_started_at = time.time()
+    controller._last_tap_event_at = None
+    controller._last_tap_event_persisted_at = 0.0
+    # Hand the write an empty snapshot: a default write keeps the previous
+    # process's last_event_at, which would look like this tap had already
+    # delivered events.
     try_write_spotty_bunny_health(
+        previous=SpottyBunnyHealth(
+            last_chord_at=None,
+            last_event_at=None,
+            records_events=True,
+            reinstall_failures=0,
+            started_at=controller._tap_started_at,
+            tap=tap_state,
+            updated_at=0.0,
+        ),
         records_events=True,
         reinstall_failures=0,
-        started_at=_tap_started_at,
+        started_at=controller._tap_started_at,
         tap=tap_state,
     )
     reset_reinstall_failures()
@@ -2111,8 +2122,12 @@ def _check_event_tap_health(controller: SpottyBunnyController) -> None:
     if action == "ok":
         # Only a tap still enabled a full interval after the last heal counts
         # as recovered; a reinstall that macOS disables again must keep counting.
-        if _event_tap_silent_while_typing():
+        if _event_tap_silent_while_typing(controller):
             _heal_silent_event_tap(controller)
+            return
+        health = read_spotty_bunny_health()
+        if health is not None and health.tap == TAP_STATE_SILENT:
+            # A silent heal is not recovered until the tap delivers an event.
             return
         try_write_spotty_bunny_health(tap=TAP_STATE_OK, reinstall_failures=0)
         reset_reinstall_failures()
@@ -2174,7 +2189,7 @@ def _create_event_tap_callback(
             else:
                 try_write_spotty_bunny_health(tap=TAP_STATE_DISABLED)
             return event
-        _record_tap_activity(chord=False)
+        _record_tap_activity(controller, chord=False)
         keycode = int(CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode))
         flags = int(CGEventGetFlags(event))
         chord_keys = controller.chord_keys
@@ -2238,7 +2253,7 @@ def _create_event_tap_callback(
 
             def chord_action() -> None:
                 controller.toggle()
-                _record_tap_activity(chord=True)
+                _record_tap_activity(controller, chord=True)
 
             _run_on_main(chord_action)
         return event
@@ -2289,14 +2304,12 @@ def _event_tap_enabled(tap: object) -> bool:
     return bool(CGEventTapIsEnabled(tap))
 
 
-def _event_tap_silent_while_typing() -> bool:
+def _event_tap_silent_while_typing(controller: SpottyBunnyController) -> bool:
     """True when the tap is enabled but has gone quiet while the user types."""
     now = time.time()
-    last = _last_tap_event_at
+    last = controller._last_tap_event_at
+    started = controller._tap_started_at
     health = read_spotty_bunny_health()
-    if last is None and health is not None:
-        last = health.last_event_at
-    started = _tap_started_at
     if started is None and health is not None:
         started = health.started_at
     probe = SpottyBunnyHealth(
@@ -2357,16 +2370,21 @@ def _heal_silent_event_tap(controller: SpottyBunnyController) -> None:
         blocked = _exit_after_tap_failure(failures)
         if not blocked:
             return
-    _reinstall_event_tap(controller, count_failure=False)
+    _reinstall_event_tap(controller, count_failure=False, success_tap=TAP_STATE_SILENT)
 
 
 def _hid_idle_seconds() -> float | None:
-    """Seconds since the last HID keyboard/mouse event, or None on failure."""
+    """Seconds since the last HID keyboard event, or None on failure."""
     try:
-        return float(
-            CGEventSourceSecondsSinceLastEventType(
-                kCGEventSourceStateHIDSystemState, kCGAnyInputEventType
-            )
+        return keyboard_idle_seconds(
+            lambda event_type: CGEventSourceSecondsSinceLastEventType(
+                kCGEventSourceStateHIDSystemState, event_type
+            ),
+            (
+                int(kCGEventFlagsChanged),
+                int(kCGEventKeyDown),
+                int(kCGEventKeyUp),
+            ),
         )
     except OSError, TypeError, ValueError:
         logger.debug("could not read HID idle time", exc_info=True)
@@ -2483,21 +2501,22 @@ def _record_runtime_grant(*, time_fn: Callable[[], float] = time.time) -> None:
         _last_runtime_grant = grant
 
 
-def _record_tap_activity(*, chord: bool) -> None:
-    global _last_tap_event_at, _last_tap_event_persisted_at
+def _record_tap_activity(controller: SpottyBunnyController, *, chord: bool) -> None:
     now = time.time()
-    _last_tap_event_at = now
-    first = _last_tap_event_persisted_at == 0.0
-    due = now - _last_tap_event_persisted_at >= EVENT_PERSIST_INTERVAL_S
+    controller._last_tap_event_at = now
+    first = controller._last_tap_event_persisted_at == 0.0
+    due = now - controller._last_tap_event_persisted_at >= EVENT_PERSIST_INTERVAL_S
     if not (chord or first or due):
         return
     try_write_spotty_bunny_health(
         last_chord_at=now if chord else None,
         last_event_at=now,
         records_events=True,
+        reinstall_failures=0,
         tap=TAP_STATE_OK,
     )
-    _last_tap_event_persisted_at = now
+    reset_reinstall_failures()
+    controller._last_tap_event_persisted_at = now
 
 
 def _register_wake_observer(controller: SpottyBunnyController) -> None:
@@ -2511,13 +2530,18 @@ def _register_wake_observer(controller: SpottyBunnyController) -> None:
 
 
 def _reinstall_event_tap(
-    controller: SpottyBunnyController, *, count_failure: bool = True
+    controller: SpottyBunnyController,
+    *,
+    count_failure: bool = True,
+    success_tap: str = TAP_STATE_OK,
 ) -> None:
     """Rebuild the tap; a failure counts toward the exit budget if *count_failure*.
 
     The budget counts failed health checks, so only a health check that has not
     already counted passes True. Event-driven rebuilds (tap callback, wake) pass
     False: a failure there leaves the tap disabled for the next check to count.
+    A silent-tap heal passes ``success_tap=silent`` so a successful rebuild
+    stays marked silent until the tap delivers a real event.
     """
     try_write_spotty_bunny_health(tap=TAP_STATE_REINSTALLING)
     try:
@@ -2533,7 +2557,7 @@ def _reinstall_event_tap(
     if not enabled:
         _handle_reinstall_failure(count=count_failure, tap=TAP_STATE_DISABLED)
         return
-    try_write_spotty_bunny_health(tap=TAP_STATE_OK)
+    try_write_spotty_bunny_health(tap=success_tap)
 
 
 def _schedule_tap_health_checks(controller: SpottyBunnyController) -> None:
