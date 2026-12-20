@@ -498,6 +498,8 @@ class SpottyBunnyController(NSObject):
         self._history = HistoryNavigator()
         self._history_search = HistorySearchSession()
         self._io = ThreadIo()
+        self._last_chord_at: float | None = None
+        self._last_chord_persisted_at = 0.0
         self._last_hid_active_at: float | None = None
         self._last_secure_input_at: float | None = None
         self._last_tap_event_at: float | None = None
@@ -2318,11 +2320,8 @@ def _create_event_tap_callback(
                 controller.chord.held_right,
             )
 
-            def chord_action() -> None:
-                controller.toggle()
-                _record_tap_activity(controller, chord=True)
-
-            _run_on_main(chord_action)
+            _note_chord_activity(controller)
+            _run_on_main(controller.toggle)
         return event
 
     return callback
@@ -2614,6 +2613,11 @@ def _note_secure_input(controller: SpottyBunnyController) -> bool:
     return True
 
 
+def _note_chord_activity(controller: SpottyBunnyController) -> None:
+    """Record a completed chord in memory. The tap callback must not write health."""
+    controller._last_chord_at = time.time()
+
+
 def _note_tap_event(controller: SpottyBunnyController) -> None:
     """Record a tap event in memory. The callback must not touch the health file."""
     controller._last_tap_event_at = time.time()
@@ -2848,16 +2852,25 @@ def _own_executable() -> str | None:
 def _persist_tap_activity(controller: SpottyBunnyController, *, chord: bool) -> None:
     """Write the latest in-memory tap timestamps to the health snapshot."""
     event_at = controller._last_tap_event_at
-    if event_at is None and not chord:
+    chord_at = controller._last_chord_at
+    chord_pending = isinstance(chord_at, float) and chord_at > float(
+        controller._last_chord_persisted_at or 0.0
+    )
+    if event_at is None and not chord and not chord_pending:
         return
     now = time.time()
     first = controller._last_tap_event_persisted_at == 0.0
     due = now - controller._last_tap_event_persisted_at >= EVENT_PERSIST_INTERVAL_S
     newer = event_at is not None and event_at > controller._last_tap_event_persisted_at
-    if not (chord or ((first or due) and newer)):
+    if not (chord or chord_pending or ((first or due) and newer)):
         return
     last_attempt = controller._last_tap_persist_attempt_at
-    if not chord and last_attempt and now - last_attempt < EVENT_PERSIST_INTERVAL_S:
+    if (
+        not chord
+        and not chord_pending
+        and last_attempt
+        and now - last_attempt < EVENT_PERSIST_INTERVAL_S
+    ):
         return
     controller._last_tap_persist_attempt_at = now
     health = read_spotty_bunny_health()
@@ -2871,7 +2884,7 @@ def _persist_tap_activity(controller: SpottyBunnyController, *, chord: bool) -> 
     )
     written = try_write_spotty_bunny_health(
         awaiting_tap_event=False if recovered_from_silent else None,
-        last_chord_at=now if chord else None,
+        last_chord_at=chord_at if chord_pending else (now if chord else None),
         last_event_at=event_at if event_at is not None else now,
         records_events=True,
         reinstall_failures=0 if recovered_from_silent else None,
@@ -2882,6 +2895,8 @@ def _persist_tap_activity(controller: SpottyBunnyController, *, chord: bool) -> 
     if recovered_from_silent:
         controller._awaiting_tap_event = False
         reset_reinstall_failures()
+    if chord_pending and isinstance(chord_at, float):
+        controller._last_chord_persisted_at = chord_at
     controller._last_tap_event_persisted_at = now
 
 
@@ -2900,6 +2915,8 @@ def _publish_startup_tap_health(
 ) -> None:
     """Record a fresh tap snapshot so doctor ignores the previous process."""
     controller._tap_started_at = time.time()
+    controller._last_chord_at = None
+    controller._last_chord_persisted_at = 0.0
     controller._last_tap_event_at = None
     controller._last_tap_event_persisted_at = 0.0
     controller._last_tap_persist_attempt_at = 0.0

@@ -4964,6 +4964,8 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.exits: list[int] = []
         self.controller = MagicMock(tap=object())
         self.controller._awaiting_tap_event = False
+        self.controller._last_chord_at = None
+        self.controller._last_chord_persisted_at = 0.0
         self.controller._last_hid_active_at = None
         self.controller._last_secure_input_at = None
         self.controller._last_tap_event_at = None
@@ -5589,6 +5591,51 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
         self.assertEqual(self.controller._silent_tap_streak, 0)
         self.assertEqual(health.tap, "ok")
 
+    def test_chord_callback_records_activity_without_writing_health(self) -> None:
+        from app import spotty_bunny_app
+        from app.spotty_bunny_tap_health import (
+            read_spotty_bunny_health,
+            write_spotty_bunny_health,
+        )
+
+        write_spotty_bunny_health(
+            health_dir=self.health_dir,
+            records_events=True,
+            tap="ok",
+        )
+        before = read_spotty_bunny_health(health_dir=self.health_dir)
+        assert before is not None
+        toggles: list[int] = []
+        self.controller.toggle.side_effect = lambda: toggles.append(1)
+        self.controller.chord_keys = spotty_bunny_app.CONTROL_CHORD_KEYS
+        tap_holder: dict[str, object] = {"tap": self.controller.tap}
+        callback = spotty_bunny_app._create_event_tap_callback(
+            self.controller, tap_holder=tap_holder
+        )
+        event = MagicMock()
+        with (
+            patch.object(
+                spotty_bunny_app, "CGEventGetIntegerValueField", return_value=59
+            ),
+            patch.object(spotty_bunny_app, "CGEventGetFlags", return_value=0),
+            patch.object(spotty_bunny_app, "_control_key_down", return_value=True),
+            patch.object(spotty_bunny_app, "apply_control_event", return_value=True),
+            patch.object(spotty_bunny_app, "_run_on_main", side_effect=lambda f: f()),
+        ):
+            callback(None, spotty_bunny_app.kCGEventFlagsChanged, event, None)
+        after = read_spotty_bunny_health(health_dir=self.health_dir)
+        assert after is not None
+        self.assertEqual(toggles, [1])
+        self.assertIsNotNone(self.controller._last_chord_at)
+        self.assertEqual(after.updated_at, before.updated_at)
+        self.assertIsNone(after.last_chord_at)
+        spotty_bunny_app._persist_tap_activity(self.controller, chord=False)
+        persisted = read_spotty_bunny_health(health_dir=self.health_dir)
+        assert persisted is not None
+        self.assertAlmostEqual(
+            persisted.last_chord_at, self.controller._last_chord_at, places=3
+        )
+
     def test_tap_callback_records_activity_without_writing_health(self) -> None:
         from app import spotty_bunny_app
         from app.spotty_bunny_tap_health import (
@@ -5902,6 +5949,8 @@ class SpottyBunnyGrantBlockedTapTests(SimpleTestCase):
         health_dir = Path(tmp.name)
         controller = MagicMock(tap=object())
         controller._awaiting_tap_event = False
+        controller._last_chord_at = None
+        controller._last_chord_persisted_at = 0.0
         controller._last_hid_active_at = None
         controller._last_secure_input_at = None
         controller._last_tap_event_at = None
