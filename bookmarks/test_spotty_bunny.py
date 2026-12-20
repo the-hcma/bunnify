@@ -5156,7 +5156,9 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
             ),
         ):
             health = self._check(enabled=True)
+            health = self._check(enabled=True)
         self.assertEqual(reinstalls, [])
+        self.assertEqual(self.controller._silent_tap_streak, 0)
         self.assertEqual(health.tap, "ok")
         self.assertEqual(health.reinstall_failures, 0)
         self.assertIsNotNone(health.secure_input_at)
@@ -5217,7 +5219,9 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
             ),
         ):
             health = self._check(enabled=True)
+            health = self._check(enabled=True)
         self.assertEqual(reinstalls, [])
+        self.assertEqual(self.controller._silent_tap_streak, 0)
         self.assertEqual(health.tap, "ok")
         self.assertEqual(health.reinstall_failures, 0)
 
@@ -5374,7 +5378,9 @@ class SpottyBunnyTapHealthCheckTests(SimpleTestCase):
                 side_effect=self.real_hid_idle_seconds,
             ):
                 health = self._check(enabled=True)
+                health = self._check(enabled=True)
         self.assertEqual(reinstalls, [])
+        self.assertEqual(self.controller._silent_tap_streak, 0)
         self.assertEqual(health.tap, "ok")
         self.assertEqual(health.reinstall_failures, 0)
 
