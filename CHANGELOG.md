@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.1](https://github.com/the-hcma/bunnify/compare/bunnify-v1.9.0...bunnify-v1.9.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ci:** sync the desloppify wrapper with the canonical runner ([#705](https://github.com/the-hcma/bunnify/issues/705)) ([bbfa227](https://github.com/the-hcma/bunnify/commit/bbfa227b70e4b127e0f3199cd6c48e7844baea96))
+
 ## [1.9.0](https://github.com/the-hcma/bunnify/compare/bunnify-v1.8.0...bunnify-v1.9.0) (2026-12-20)
 
 
