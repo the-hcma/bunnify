@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 
 [options]
@@ -79,7 +79,7 @@ provides-extras = ["macos", "windows"]
 dev = [
     { name = "pyright", specifier = ">=1.1.414" },
     { name = "ruff", specifier = ">=0.17.8" },
-    { name = "types-pywin32", specifier = ">=312.0.0.20261221" },
+    { name = "types-pywin32", specifier = ">=312.0.0.20261223" },
 ]
 
 [[package]]
@@ -415,11 +415,11 @@ wheels = [
 
 [[package]]
 name = "types-pywin32"
-version = "312.0.0.20261221"
+version = "312.0.0.20261223"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/5b/e5/77c0751d8f61d6df2797951e118755dab96afd7b762d1a2fe042838fb409/types_pywin32-312.0.0.20261221.tar.gz", hash = "sha256:2dcc105dc181748072f1f7e40b6bbaf0c509ee2906d6ebde3e66ea0a0517dcf5", size = 360773, upload-time = "2026-12-21T08:00:11.668Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4d/a8/e4296f874d60522096af3a6cc778b1d7e499106e7b4d9c3472c45df2e07d/types_pywin32-312.0.0.20261223.tar.gz", hash = "sha256:7d0ce6008914aea4c60373d5da12721e8124f30cb1b3c6d9147b96bf3cfa824b", size = 362083, upload-time = "2026-12-23T07:58:36.31Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/01/da/47a7bac83b48f4a3ab89fa9099fb3039f4ff07068ef84193debea4eae1c1/types_pywin32-312.0.0.20261221-py3-none-any.whl", hash = "sha256:4c97c4be842d4e490c0d63fce9413341d18fe4e24cc510065db551fe1171736d", size = 422683, upload-time = "2026-12-21T08:00:10.276Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/33/0e5634504c823752df20a71d531837e448826201e30916f393114bb17421/types_pywin32-312.0.0.20261223-py3-none-any.whl", hash = "sha256:f494127837b893f44ed3e2491597d2c59c1e1f2e43fbd299da17838c8413be81", size = 423844, upload-time = "2026-12-23T07:58:35.316Z" },
 ]
 
 [[package]]
